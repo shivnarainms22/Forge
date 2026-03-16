@@ -79,3 +79,39 @@ def test_verifier_run_deterministic():
     verifier = Verifier()
     result = verifier.verify(prop, module_path="tests.fixtures.python.pure_functions")
     assert result.status == VerificationStatus.PASSED
+
+
+def test_verifier_generates_numpy_strategy():
+    """DETERMINISTIC template should include numpy strategy when function uses numpy."""
+    prop = FormalProperty(
+        kind=PropertyKind.DETERMINISTIC,
+        description="same input same output",
+        function_name="lrelu",
+    )
+    verifier = Verifier()
+    code = verifier.generate_test_code(prop, module_path="tests.fixtures.python.numpy_functions")
+    assert "hnp" in code or "hypothesis.extra.numpy" in code
+
+
+def test_verifier_run_numpy_deterministic():
+    """Verify a numpy function passes deterministic property test."""
+    prop = FormalProperty(
+        kind=PropertyKind.DETERMINISTIC,
+        description="same input same output",
+        function_name="lrelu",
+    )
+    verifier = Verifier()
+    result = verifier.verify(prop, module_path="tests.fixtures.python.numpy_functions")
+    assert result.status == VerificationStatus.PASSED
+
+
+def test_verifier_run_numpy_no_crash():
+    """Verify a numpy function passes no-crash property test."""
+    prop = FormalProperty(
+        kind=PropertyKind.NO_CRASH,
+        description="should not raise",
+        function_name="sigmoid",
+    )
+    verifier = Verifier()
+    result = verifier.verify(prop, module_path="tests.fixtures.python.numpy_functions")
+    assert result.status == VerificationStatus.PASSED

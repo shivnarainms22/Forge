@@ -91,8 +91,25 @@ TEST_TEMPLATES: dict[PropertyKind, str] = {
         import inspect
         import typing
 
-        def _strategy_for_annotation(ann):
+        _NUMPY_AVAILABLE = False
+        try:
+            import numpy as np
+            from hypothesis.extra import numpy as hnp
+            from forge.verifier.numpy_detect import needs_numpy_strategy
+            _NUMPY_AVAILABLE = True
+        except ImportError:
+            pass
+
+        def _strategy_for_annotation(ann, param_name=None, fn_body="", imports=set()):
             if ann is int or ann is inspect.Parameter.empty:
+                # Check numpy heuristic for unannotated params
+                if ann is inspect.Parameter.empty and _NUMPY_AVAILABLE:
+                    if needs_numpy_strategy(None, fn_body, imports):
+                        return hnp.arrays(
+                            dtype=np.float64,
+                            shape=hnp.array_shapes(min_dims=1, max_dims=2, min_side=1, max_side=50),
+                            elements=st.floats(min_value=-100, max_value=100, allow_nan=False, allow_infinity=False),
+                        )
                 return st.integers(min_value=-100, max_value=100)
             if ann is float:
                 return st.floats(min_value=-100, max_value=100, allow_nan=False)
@@ -104,21 +121,54 @@ TEST_TEMPLATES: dict[PropertyKind, str] = {
             if origin is list:
                 args = getattr(ann, '__args__', (int,))
                 return st.lists(_strategy_for_annotation(args[0]), max_size=10)
+            # Check annotation string for numpy types
+            if _NUMPY_AVAILABLE:
+                ann_str = getattr(ann, '__name__', str(ann)) if ann is not inspect.Parameter.empty else None
+                if ann_str and needs_numpy_strategy(ann_str, "", set()):
+                    return hnp.arrays(
+                        dtype=np.float64,
+                        shape=hnp.array_shapes(min_dims=1, max_dims=2, min_side=1, max_side=50),
+                        elements=st.floats(min_value=-100, max_value=100, allow_nan=False, allow_infinity=False),
+                    )
             return st.integers(min_value=-100, max_value=100)
 
         sig = inspect.signature({fn})
         hints = typing.get_type_hints({fn})
+        # Read function source to detect numpy ops for heuristic
+        _fn_source = ""
+        _fn_imports = set()
+        try:
+            _fn_source = inspect.getsource({fn})
+            _mod = inspect.getmodule({fn})
+            if _mod:
+                import importlib
+                _src = importlib.util.find_spec(_mod.__name__)
+                if _src and _src.origin:
+                    with open(_src.origin) as _f:
+                        _content = _f.read()
+                    import re as _re
+                    for _m in _re.findall(r'^import (\\w+)', _content, _re.MULTILINE):
+                        _fn_imports.add(_m)
+                    for _m in _re.findall(r'^from (\\w+)', _content, _re.MULTILINE):
+                        _fn_imports.add(_m)
+        except (OSError, TypeError):
+            pass
+
         param_strategies = {{}}
         for name, param in sig.parameters.items():
             ann = hints.get(name, param.annotation)
-            param_strategies[name] = _strategy_for_annotation(ann)
+            param_strategies[name] = _strategy_for_annotation(ann, name, _fn_source, _fn_imports)
 
         @settings(max_examples=200)
         @given(st.fixed_dictionaries(param_strategies))
         def test_deterministic(kwargs):
             r1 = {fn}(**kwargs)
             r2 = {fn}(**kwargs)
-            assert r1 == r2, f"Non-deterministic: {{r1}} != {{r2}}"
+            if _NUMPY_AVAILABLE and isinstance(r1, np.ndarray):
+                import numpy.testing
+                numpy.testing.assert_array_equal(r1, r2)
+            else:
+                assert r1 == r2, f"Non-deterministic: {{r1}} != {{r2}}"
     """),
 
     PropertyKind.NO_CRASH: textwrap.dedent("""\
@@ -128,8 +178,24 @@ TEST_TEMPLATES: dict[PropertyKind, str] = {
         import inspect
         import typing
 
-        def _strategy_for_annotation(ann):
+        _NUMPY_AVAILABLE = False
+        try:
+            import numpy as np
+            from hypothesis.extra import numpy as hnp
+            from forge.verifier.numpy_detect import needs_numpy_strategy
+            _NUMPY_AVAILABLE = True
+        except ImportError:
+            pass
+
+        def _strategy_for_annotation(ann, param_name=None, fn_body="", imports=set()):
             if ann is int or ann is inspect.Parameter.empty:
+                if ann is inspect.Parameter.empty and _NUMPY_AVAILABLE:
+                    if needs_numpy_strategy(None, fn_body, imports):
+                        return hnp.arrays(
+                            dtype=np.float64,
+                            shape=hnp.array_shapes(min_dims=1, max_dims=2, min_side=1, max_side=50),
+                            elements=st.floats(min_value=-100, max_value=100, allow_nan=False, allow_infinity=False),
+                        )
                 return st.integers(min_value=-100, max_value=100)
             if ann is float:
                 return st.floats(min_value=-100, max_value=100, allow_nan=False)
@@ -141,14 +207,41 @@ TEST_TEMPLATES: dict[PropertyKind, str] = {
             if origin is list:
                 args = getattr(ann, '__args__', (int,))
                 return st.lists(_strategy_for_annotation(args[0]), max_size=10)
+            if _NUMPY_AVAILABLE:
+                ann_str = getattr(ann, '__name__', str(ann)) if ann is not inspect.Parameter.empty else None
+                if ann_str and needs_numpy_strategy(ann_str, "", set()):
+                    return hnp.arrays(
+                        dtype=np.float64,
+                        shape=hnp.array_shapes(min_dims=1, max_dims=2, min_side=1, max_side=50),
+                        elements=st.floats(min_value=-100, max_value=100, allow_nan=False, allow_infinity=False),
+                    )
             return st.integers(min_value=-100, max_value=100)
 
         sig = inspect.signature({fn})
         hints = typing.get_type_hints({fn})
+        _fn_source = ""
+        _fn_imports = set()
+        try:
+            _fn_source = inspect.getsource({fn})
+            _mod = inspect.getmodule({fn})
+            if _mod:
+                import importlib
+                _src = importlib.util.find_spec(_mod.__name__)
+                if _src and _src.origin:
+                    with open(_src.origin) as _f:
+                        _content = _f.read()
+                    import re as _re
+                    for _m in _re.findall(r'^import (\\w+)', _content, _re.MULTILINE):
+                        _fn_imports.add(_m)
+                    for _m in _re.findall(r'^from (\\w+)', _content, _re.MULTILINE):
+                        _fn_imports.add(_m)
+        except (OSError, TypeError):
+            pass
+
         param_strategies = {{}}
         for name, param in sig.parameters.items():
             ann = hints.get(name, param.annotation)
-            param_strategies[name] = _strategy_for_annotation(ann)
+            param_strategies[name] = _strategy_for_annotation(ann, name, _fn_source, _fn_imports)
 
         @settings(max_examples=200)
         @given(st.fixed_dictionaries(param_strategies))
