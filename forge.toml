@@ -1,0 +1,6 @@
+[forge]
+version = "0.1.0"
+
+[verify]
+max_examples = 500
+timeout_seconds = 60

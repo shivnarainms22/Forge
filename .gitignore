@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+wheels/
+.eggs/
+
+# Virtual env
+.venv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Forge
+.forge/
+
+# Testing
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+
+# uv
+uv.lock

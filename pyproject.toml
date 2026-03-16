@@ -1,0 +1,32 @@
+[project]
+name = "forge"
+version = "0.1.0"
+description = "Verify and harden LLM-generated Python code"
+readme = "README.md"
+authors = [
+    { name = "Shivnarain", email = "shivnarainms22@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "click>=8.1",
+    "tree-sitter>=0.24",
+    "tree-sitter-python>=0.23",
+]
+
+[project.scripts]
+forge = "forge.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["forge"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "hypothesis>=6.100",
+    "mypy>=1.10",
+    "ruff>=0.5",
+]
