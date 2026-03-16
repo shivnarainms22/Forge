@@ -85,3 +85,41 @@ def test_mixed_file_purity(fixtures_dir):
     assert double_fn.purity == Purity.PURE
     assert load_fn.purity == Purity.SIDE_EFFECTING
     assert max_fn.purity == Purity.PURE
+
+
+def test_numpy_random_is_side_effecting():
+    """Functions using np.random should be detected as non-deterministic."""
+    from forge.lang.python.parser import ParsedFunction
+    from forge.lang.python.to_uir import PythonToUIR
+
+    fn = ParsedFunction(
+        name="make_data",
+        params=[("n", "int")],
+        return_type="np.ndarray",
+        docstring=None,
+        body_text="return np.random.randn(n, 2)",
+        start_line=1, end_line=2,
+        source_text="def make_data(n):\n    return np.random.randn(n, 2)",
+    )
+    converter = PythonToUIR()
+    uir_fns = converter.convert([fn], imports=["numpy"])
+    assert uir_fns[0].purity == Purity.SIDE_EFFECTING
+
+
+def test_inplace_mutation_is_side_effecting():
+    """Functions that mutate parameters via [:] should be side-effecting."""
+    from forge.lang.python.parser import ParsedFunction
+    from forge.lang.python.to_uir import PythonToUIR
+
+    fn = ParsedFunction(
+        name="update",
+        params=[("p", "np.ndarray"), ("g", "np.ndarray"), ("m", "np.ndarray")],
+        return_type=None,
+        docstring=None,
+        body_text="m[:] = 0.9 * m + 0.1 * g\n    p -= 0.01 * m",
+        start_line=1, end_line=3,
+        source_text="def update(p, g, m):\n    m[:] = 0.9 * m + 0.1 * g\n    p -= 0.01 * m",
+    )
+    converter = PythonToUIR()
+    uir_fns = converter.convert([fn])
+    assert uir_fns[0].purity == Purity.SIDE_EFFECTING

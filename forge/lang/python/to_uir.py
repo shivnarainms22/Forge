@@ -23,6 +23,14 @@ SIDE_EFFECT_INDICATORS = {
     "urllib", "socket", "shutil", "sys.exit",
 }
 
+# Patterns that indicate non-determinism (random number generation)
+NONDETERMINISTIC_PATTERNS = {
+    "np.random", "numpy.random", "random.random", "random.randint",
+    "random.choice", "random.shuffle", "random.sample",
+    "random.gauss", "random.uniform", "random.randn",
+    "random.seed",  # setting seed is side-effecting
+}
+
 SIDE_EFFECT_KEYWORDS = {"global", "nonlocal"}
 
 IO_MODULES = {
@@ -141,6 +149,7 @@ class PythonToUIR:
 
     def _analyze_purity(self, fn: ParsedFunction) -> Purity:
         body = fn.body_text
+        full_text = fn.source_text  # includes def line + body
 
         for keyword in SIDE_EFFECT_KEYWORDS:
             if re.search(rf"\b{keyword}\b", body):
@@ -148,6 +157,11 @@ class PythonToUIR:
 
         for indicator in SIDE_EFFECT_INDICATORS:
             if indicator in body:
+                return Purity.SIDE_EFFECTING
+
+        # Non-deterministic patterns (random number generation)
+        for pattern in NONDETERMINISTIC_PATTERNS:
+            if pattern in body:
                 return Purity.SIDE_EFFECTING
 
         for module in IO_MODULES:
@@ -158,5 +172,32 @@ class PythonToUIR:
             return Purity.SIDE_EFFECTING
         if re.search(r"\bwith\b.*\bopen\b", body):
             return Purity.SIDE_EFFECTING
+
+        # In-place mutation via [:] assignment (numpy pattern)
+        if re.search(r"\w+\[:\]\s*=", body):
+            return Purity.SIDE_EFFECTING
+
+        # In-place operators (+=, -=, *=, etc.) on parameters
+        if re.search(r"\w+\s*[-+*/|&^]?=\s", body):
+            # Check if it's modifying a parameter (not a local)
+            param_names = {name for name, _ in fn.params}
+            for m in re.finditer(r"(\w+)\s*[-+*/]+=", body):
+                if m.group(1) in param_names:
+                    return Purity.SIDE_EFFECTING
+
+        # Detect references to module-level variables (reads global state)
+        # Strip strings and comments from body before scanning
+        code_only = re.sub(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"[^"]*"|\'[^\']*\'|#[^\n]*', '', body)
+        param_names = {name for name, _ in fn.params}
+        local_names = set()
+        for m in re.finditer(r"(\w+)\s*=(?!=)", code_only):
+            local_names.add(m.group(1))
+        # Look for ALL_CAPS constants or short uppercase+digit patterns (W1, b2)
+        global_candidates = set(re.findall(r"\b([A-Z][A-Z0-9_]+|[A-Z]\d+|[a-z]\d+)\b", code_only))
+        # Filter out known safe names
+        safe_names = {"True", "False", "None", "B", "N", "T"}
+        global_refs = global_candidates - param_names - local_names - safe_names
+        if global_refs:
+            return Purity.READ_ONLY
 
         return Purity.PURE
