@@ -1,20 +1,32 @@
-"""Top-level orchestrator: parse -> UIR -> intent -> verify -> report."""
+"""Top-level orchestrator: parse -> UIR -> intent -> verify -> fix -> report."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from forge.fixers.rule_engine import RuleEngine
+from forge.input.project_scanner import ProjectScanner
 from forge.intent.extractor import IntentExtractor
 from forge.lang.python.parser import PythonParser
 from forge.lang.python.to_uir import PythonToUIR
 from forge.lang.uir import Purity
+from forge.patcher.applicator import ApplyResult, PatchApplicator
+from forge.patcher.patch import Patch
 from forge.safety.gate_runner import GateRunner
 from forge.utils.report import FunctionReport, ReportGenerator
 from forge.verifier.orchestrator import Verifier, VerificationStatus
 
 
+@dataclass
+class PipelineResult:
+    report: str
+    patches: list[Patch] = field(default_factory=list)
+    apply_results: list[ApplyResult] = field(default_factory=list)
+
+
 class Pipeline:
-    """Run the full verification pipeline on a Python file."""
+    """Run the full verification pipeline on Python file(s)."""
 
     def __init__(self):
         self._parser = PythonParser()
@@ -23,15 +35,70 @@ class Pipeline:
         self._verifier = Verifier()
         self._gate_runner = GateRunner()
         self._report = ReportGenerator()
+        self._rule_engine = RuleEngine()
+        self._scanner = ProjectScanner()
+        self._applicator = PatchApplicator()
 
-    def run(self, path: Path) -> str:
+    def run(
+        self,
+        path: Path,
+        accept: bool = False,
+        dry_run: bool = False,
+    ) -> PipelineResult:
+        """Run pipeline on a file or directory.
+
+        accept: if True, apply fixes that pass safety gates
+        dry_run: if True, report what would be fixed without changing anything
+        """
+        # Handle directory scanning
+        if path.is_dir():
+            return self._run_project(path, accept=accept, dry_run=dry_run)
+        return self._run_file(path, accept=accept, dry_run=dry_run)
+
+    def _run_project(
+        self, directory: Path, accept: bool, dry_run: bool
+    ) -> PipelineResult:
+        """Run pipeline on all Python files in a directory."""
+        files = self._scanner.scan(directory)
+        if not files:
+            return PipelineResult(
+                report=self._report.generate(
+                    file_path=str(directory),
+                    function_reports=[],
+                    gate_summary={},
+                )
+            )
+
+        all_reports = []
+        all_patches = []
+        all_apply_results = []
+
+        for file_path in files:
+            result = self._run_file(file_path, accept=accept, dry_run=dry_run)
+            all_reports.append(result.report)
+            all_patches.extend(result.patches)
+            all_apply_results.extend(result.apply_results)
+
+        combined_report = "\n\n---\n\n".join(all_reports)
+        return PipelineResult(
+            report=combined_report,
+            patches=all_patches,
+            apply_results=all_apply_results,
+        )
+
+    def _run_file(
+        self, path: Path, accept: bool, dry_run: bool
+    ) -> PipelineResult:
+        """Run pipeline on a single file."""
         # Step 1: Parse
         parsed_functions = self._parser.parse(path)
         if not parsed_functions:
-            return self._report.generate(
-                file_path=str(path),
-                function_reports=[],
-                gate_summary={},
+            return PipelineResult(
+                report=self._report.generate(
+                    file_path=str(path),
+                    function_reports=[],
+                    gate_summary={},
+                )
             )
 
         # Step 2: Convert to UIR
@@ -74,17 +141,34 @@ class Pipeline:
                 results=results,
             ))
 
-        # Step 5: Generate report
-        return self._report.generate(
+        # Step 5: Rule-based fix detection
+        patches = self._rule_engine.scan(path)
+
+        # Step 6: Apply fixes if requested
+        apply_results = []
+        if patches and (accept or dry_run):
+            apply_results = self._applicator.apply_with_gates(
+                patches, dry_run=dry_run
+            )
+
+        # Step 7: Generate report
+        report = self._report.generate(
             file_path=str(path),
             function_reports=function_reports,
             gate_summary=gate_summary,
+            patches=patches,
+            apply_results=apply_results if apply_results else None,
+        )
+
+        return PipelineResult(
+            report=report,
+            patches=patches,
+            apply_results=apply_results,
         )
 
     def _path_to_module(self, path: Path) -> str:
         """Convert file path to Python dotted module path."""
         path = path.resolve()
-        # Try to find a reasonable module path relative to cwd
         try:
             rel = path.relative_to(Path.cwd())
         except ValueError:
@@ -95,7 +179,7 @@ class Pipeline:
     def _find_project_root(self, path: Path) -> Path:
         """Find the project root (directory with pyproject.toml or .git)."""
         current = path.resolve().parent
-        for _ in range(10):  # max 10 levels up
+        for _ in range(10):
             if (current / "pyproject.toml").exists() or (current / ".git").exists():
                 return current
             parent = current.parent

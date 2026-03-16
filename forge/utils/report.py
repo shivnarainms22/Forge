@@ -54,6 +54,8 @@ class ReportGenerator:
         file_path: str,
         function_reports: list[FunctionReport],
         gate_summary: dict[str, str],
+        patches: list | None = None,
+        apply_results: list | None = None,
     ) -> str:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         lines: list[str] = []
@@ -109,5 +111,20 @@ class ReportGenerator:
                     if r.examples_tested:
                         lines.append(f"  - Tested {r.examples_tested} examples")
                 lines.append("")
+
+        # Proposed fixes
+        if patches:
+            lines.append("## Proposed Fixes")
+            lines.append("")
+            for p in patches:
+                lines.append(f"- **[{p.rule_id}]** `{p.file}:{p.line_start}` — {p.description}")
+                lines.append(f"  - Confidence: {p.confidence}")
+                if apply_results:
+                    matching = [r for r in apply_results if r.patch is p]
+                    if matching:
+                        r = matching[0]
+                        status = "APPLIED" if r.applied else "NOT APPLIED"
+                        lines.append(f"  - Status: {status} — {r.message}")
+            lines.append("")
 
         return "\n".join(lines)
