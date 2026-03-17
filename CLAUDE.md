@@ -1,0 +1,165 @@
+# Forge — CLAUDE.md
+
+## Project Overview
+
+Forge is a Python code verification and hardening tool for LLM-generated code. It uses property-based testing (Hypothesis), purity analysis, rule-based fixes, and LLM-assisted fixes (Claude API) to find and fix bugs.
+
+**Version:** 0.3.0
+**Python:** >=3.13
+**Package manager:** uv (NOT pip directly)
+
+## Commands
+
+```bash
+# Run all tests (ALWAYS use uv run — see "Critical Gotchas")
+uv run python -m pytest -v
+
+# Run specific test file
+uv run python -m pytest tests/unit/test_verifier.py -v
+
+# Run the tool
+uv run forge verify <file.py>
+uv run forge verify <file.py> --accept    # apply fixes
+uv run forge verify <file.py> --no-llm    # skip LLM fixes
+uv run forge diff <file.py>               # show proposed fixes
+uv run forge init                          # create forge.toml
+
+# Sync dependencies after pyproject.toml changes
+uv sync
+```
+
+## Architecture
+
+```
+Pipeline: parse → UIR → intent → verify → rule-fix → LLM-fix → report
+```
+
+### Core Pipeline (`forge/pipeline.py`)
+1. **Parse** — tree-sitter extracts functions from Python files
+2. **UIR** — converts to Universal Intermediate Representation with purity analysis
+3. **Intent** — infers testable properties from function signatures/docstrings
+4. **Verify** — generates and runs Hypothesis property tests in subprocess
+5. **Rule-fix** — pattern-matching fixes (mutable defaults, bare excepts)
+6. **LLM-fix** — Claude API fixes for failed verifications (optional, needs API key)
+7. **Report** — markdown summary with per-function results
+
+### Key Modules
+
+| Module | Responsibility |
+|--------|---------------|
+| `forge/lang/python/parser.py` | tree-sitter Python parsing |
+| `forge/lang/python/to_uir.py` | Purity analysis + UIR conversion |
+| `forge/lang/uir.py` | UIR data model (TypeKind, Purity, UIRFunction) |
+| `forge/intent/extractor.py` | Property inference from code |
+| `forge/verifier/orchestrator.py` | Hypothesis test generation + subprocess execution |
+| `forge/verifier/numpy_detect.py` | Detect numpy ndarray params for test strategies |
+| `forge/fixers/rule_engine.py` | Deterministic fix rules |
+| `forge/fixers/llm_fixer.py` | Claude API iterative fixer |
+| `forge/fixers/prompt.py` | LLM prompt templates |
+| `forge/patcher/applicator.py` | Patch application with safety gates + rollback |
+| `forge/safety/gate_runner.py` | mypy + ruff validation |
+| `forge/config.py` | forge.toml loading |
+| `forge/cli.py` | Click CLI |
+
+### Purity Classification
+- **PURE** — no side effects, deterministic (gets DETERMINISTIC + NO_CRASH tests)
+- **READ_ONLY** — reads global state (e.g., module-level constants)
+- **SIDE_EFFECTING** — I/O, mutations, randomness
+
+## Critical Gotchas (Learned from Past Bugs)
+
+### 1. ALWAYS use `uv run` for subprocess commands
+The system Python (`C:\Python313\python.exe`) does NOT have project dependencies installed. The venv Python (`D:\Forge\.venv\Scripts\python.exe`) does. `sys.executable` inside `uv run` points to the venv, but outside it points to system Python.
+
+**Wrong:** `python -m pytest ...`
+**Right:** `uv run python -m pytest ...`
+
+The orchestrator uses `sys.executable` to spawn subprocess pytest — this works correctly ONLY when the parent process is the venv Python (i.e., when run via `uv run`).
+
+### 2. Hypothesis test templates use `.format()` — escape braces
+The DETERMINISTIC and NO_CRASH templates in `orchestrator.py` are Python code strings rendered via `.format(module=..., fn=...)`. Literal braces in the generated code (dict literals, f-string braces) MUST be doubled: `{{` and `}}`. Single `{module}` and `{fn}` are format placeholders.
+
+### 3. Temp test file prefix must be `test_forge_`
+Hypothesis test files are written to temp files and run with pytest. The prefix MUST start with `test_` (pytest's collection pattern). Previous bug: used `forge_test_` prefix which pytest ignored.
+
+### 4. Subprocess pytest needs PYTHONPATH and clean addopts
+The orchestrator sets `PYTHONPATH` to the project root so imports resolve. It also passes `--override-ini=addopts=` to avoid inheriting the parent pytest's configuration (which could break subprocess collection).
+
+### 5. Purity analysis: strip strings/comments before scanning for globals
+The regex that detects module-level variable references (ALL_CAPS patterns) will false-positive on English words in docstrings like "Add", "Return". The body text must be cleaned with `re.sub(r'"""[\s\S]*?"""|...', '', body)` BEFORE scanning.
+
+### 6. Purity analysis global detection pattern
+Use `[A-Z][A-Z0-9_]+|[A-Z]\d+|[a-z]\d+` — matches ALL_CAPS constants and short variable+digit patterns (W1, b2) common in ML code. Do NOT use `[A-Z]\w*` which matches English words.
+
+### 7. Numpy type detection is annotation + heuristic
+`forge/verifier/numpy_detect.py` checks: (1) annotation matches np.ndarray/NDArray etc., (2) fallback: no annotation + numpy imported + numpy ops in body. Both paths are needed because LLM-generated code is inconsistent about type annotations.
+
+### 8. Numpy array comparison needs `assert_array_equal`
+In the DETERMINISTIC template, `r1 == r2` returns an array for numpy, not a bool. Must use `numpy.testing.assert_array_equal(r1, r2)` when result is ndarray.
+
+### 9. LLM fixer requires both `anthropic` package AND `ANTHROPIC_API_KEY`
+`LLMFixer.available` checks both. If either is missing, LLM fixes are silently skipped. The `anthropic` package is an optional dependency: `pip install forge[llm]`.
+
+### 10. Patches must be applied bottom-up (reverse line order)
+`PatchApplicator` sorts patches by `line_start` descending before applying. This prevents earlier patches from shifting line numbers that later patches depend on.
+
+## Test Structure
+
+```
+tests/
+├── conftest.py                    # fixtures_dir fixture
+├── fixtures/python/
+│   ├── pure_functions.py          # add, merge_sort, clamp, fibonacci
+│   ├── impure_functions.py        # I/O, global state, side effects
+│   ├── mixed_file.py              # mix of pure/impure
+│   ├── fixable_code.py            # mutable defaults, bare excepts
+│   └── numpy_functions.py         # lrelu, sigmoid, normalize
+├── unit/                          # 30+ unit tests
+│   ├── test_verifier.py           # includes numpy strategy tests
+│   ├── test_pipeline.py           # includes numpy e2e test
+│   ├── test_llm_fixer.py          # mocked API tests
+│   └── ...
+└── e2e/
+    └── test_cli.py                # CLI integration tests
+```
+
+**114 tests total.** Pipeline/verifier tests are slow (~12 min) due to Hypothesis property testing in subprocesses.
+
+## Configuration
+
+### forge.toml
+```toml
+[forge]
+version = "0.1.0"
+
+[verify]
+max_examples = 500
+timeout_seconds = 60
+
+[llm]
+model = "claude-sonnet-4-6"
+max_attempts = 3
+enabled = true
+```
+
+### pyproject.toml
+- Runtime deps: click, tree-sitter, tree-sitter-python
+- Optional deps: `[llm]` = anthropic
+- Dev deps: pytest, hypothesis, mypy, ruff, numpy
+
+## Fix Rules
+
+| Rule ID | Description | Confidence |
+|---------|-------------|------------|
+| FORGE-R001 | Mutable default arguments → None sentinel | 0.95 |
+| FORGE-R002 | Bare `except:` → `except Exception:` | 0.95 |
+| LLM-* | LLM-assisted fixes for failed verifications | 0.70 |
+
+## Conventions
+
+- All modules use `from __future__ import annotations`
+- Dataclasses for data structures (not NamedTuple or attrs)
+- Click for CLI
+- Tests use pytest fixtures, not unittest.TestCase
+- Commit messages: `feat:`, `fix:`, `test:`, `chore:`, `docs:` prefixes
+- Version in both `pyproject.toml` and `forge/__init__.py` — keep in sync
