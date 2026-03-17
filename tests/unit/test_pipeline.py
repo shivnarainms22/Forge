@@ -54,3 +54,14 @@ def test_pipeline_directory(fixtures_dir):
     pipeline = Pipeline()
     result = pipeline.run(fixtures_dir / "python")
     assert "pure_functions" in result.report or "add" in result.report
+
+
+def test_pipeline_numpy_functions(fixtures_dir):
+    """Pipeline should verify numpy functions with array strategies."""
+    path = fixtures_dir / "python" / "numpy_functions.py"
+    pipeline = Pipeline()
+    result = pipeline.run(path)
+    assert "lrelu" in result.report
+    assert "sigmoid" in result.report
+    # Pure numpy functions should have properties checked
+    assert "PASSED" in result.report
