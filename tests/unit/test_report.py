@@ -82,3 +82,30 @@ def test_report_summary_stats():
     assert summary.total_functions == 5
     assert summary.pure_functions == 3
     assert summary.confidence > 0
+
+
+def test_report_distinguishes_fix_sources():
+    from forge.patcher.patch import FixStrategy, Patch, PatchKind
+
+    rule_patch = Patch(
+        file="test.py", line_start=1, line_end=2,
+        old_code="old", new_code="new",
+        rule_id="FORGE-R001", description="rule fix",
+        strategy=FixStrategy.RULE_BASED,
+    )
+    llm_patch = Patch(
+        file="test.py", line_start=5, line_end=6,
+        old_code="old2", new_code="new2",
+        rule_id="LLM-claude-sonnet-4-6", description="LLM fix",
+        strategy=FixStrategy.LLM_ASSISTED,
+        confidence=0.7,
+    )
+    gen = ReportGenerator()
+    report = gen.generate(
+        file_path="test.py",
+        function_reports=[],
+        gate_summary={},
+        patches=[rule_patch, llm_patch],
+    )
+    assert "Rule: FORGE-R001" in report
+    assert "LLM: LLM-claude-sonnet-4-6" in report

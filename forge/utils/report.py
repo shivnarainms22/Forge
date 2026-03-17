@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from forge.lang.uir import Purity
+from forge.patcher.patch import FixStrategy
 from forge.verifier.orchestrator import VerificationResult, VerificationStatus
 
 
@@ -117,7 +118,8 @@ class ReportGenerator:
             lines.append("## Proposed Fixes")
             lines.append("")
             for p in patches:
-                lines.append(f"- **[{p.rule_id}]** `{p.file}:{p.line_start}` — {p.description}")
+                source_label = "Rule" if p.strategy == FixStrategy.RULE_BASED else "LLM"
+                lines.append(f"- **[{source_label}: {p.rule_id}]** `{p.file}:{p.line_start}` — {p.description}")
                 lines.append(f"  - Confidence: {p.confidence}")
                 if apply_results:
                     matching = [r for r in apply_results if r.patch is p]
