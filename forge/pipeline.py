@@ -145,6 +145,24 @@ class Pipeline:
                 results=results,
             ))
 
+        # Step 4.5: Cross-function properties (inverse pairs)
+        cross_props = self._intent.extract_cross_function(uir_functions)
+        for prop in cross_props:
+            if prop.function_name in {fn.name for fn in uir_functions}:
+                result = self._verifier.verify(
+                    prop,
+                    module_path=module_path,
+                    project_root=project_root,
+                )
+                # Find the matching function report and add the result
+                for fr in function_reports:
+                    if fr.name == prop.function_name:
+                        fr.results.append(result)
+                        fr.properties_checked += 1
+                        if result.status == VerificationStatus.PASSED:
+                            fr.properties_passed += 1
+                        break
+
         # Step 5: Rule-based fix detection
         patches = self._rule_engine.scan(path)
 
