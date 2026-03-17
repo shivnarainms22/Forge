@@ -4,7 +4,7 @@
 
 Forge is a Python code verification and hardening tool for LLM-generated code. It uses property-based testing (Hypothesis), purity analysis, rule-based fixes, and LLM-assisted fixes (Claude API) to find and fix bugs.
 
-**Version:** 0.3.0
+**Version:** 0.4.0
 **Python:** >=3.13
 **Package manager:** uv (NOT pip directly)
 
@@ -31,17 +31,18 @@ uv sync
 ## Architecture
 
 ```
-Pipeline: parse → UIR → intent → verify → rule-fix → LLM-fix → report
+Pipeline: parse → UIR → intent → cross-function intent → verify → rule-fix → LLM-fix → report
 ```
 
 ### Core Pipeline (`forge/pipeline.py`)
 1. **Parse** — tree-sitter extracts functions from Python files
 2. **UIR** — converts to Universal Intermediate Representation with purity analysis
 3. **Intent** — infers testable properties from function signatures/docstrings
-4. **Verify** — generates and runs Hypothesis property tests in subprocess
-5. **Rule-fix** — pattern-matching fixes (mutable defaults, bare excepts)
-6. **LLM-fix** — Claude API fixes for failed verifications (optional, needs API key)
-7. **Report** — markdown summary with per-function results
+4. **Cross-function intent** — detects inverse pairs (encode/decode etc.) across functions in a file
+5. **Verify** — generates and runs Hypothesis property tests in subprocess
+6. **Rule-fix** — 8 pattern-matching rules (R001-R008)
+7. **LLM-fix** — Claude API fixes for failed verifications (optional, needs API key)
+8. **Report** — markdown summary with per-function results
 
 ### Key Modules
 
@@ -50,10 +51,12 @@ Pipeline: parse → UIR → intent → verify → rule-fix → LLM-fix → repor
 | `forge/lang/python/parser.py` | tree-sitter Python parsing |
 | `forge/lang/python/to_uir.py` | Purity analysis + UIR conversion |
 | `forge/lang/uir.py` | UIR data model (TypeKind, Purity, UIRFunction) |
-| `forge/intent/extractor.py` | Property inference from code |
+| `forge/intent/extractor.py` | Property inference + cross-function analysis |
+| `forge/intent/property.py` | PropertyKind enum + FormalProperty dataclass |
 | `forge/verifier/orchestrator.py` | Hypothesis test generation + subprocess execution |
 | `forge/verifier/numpy_detect.py` | Detect numpy ndarray params for test strategies |
-| `forge/fixers/rule_engine.py` | Deterministic fix rules |
+| `forge/fixers/rule_engine.py` | Deterministic fix rules (registers all 8 rules) |
+| `forge/fixers/rules/` | Individual rule modules (one per rule) |
 | `forge/fixers/llm_fixer.py` | Claude API iterative fixer |
 | `forge/fixers/prompt.py` | LLM prompt templates |
 | `forge/patcher/applicator.py` | Patch application with safety gates + rollback |
@@ -66,6 +69,25 @@ Pipeline: parse → UIR → intent → verify → rule-fix → LLM-fix → repor
 - **READ_ONLY** — reads global state (e.g., module-level constants)
 - **SIDE_EFFECTING** — I/O, mutations, randomness
 
+### Property Kinds (12 total)
+
+| Property | Detection | Test |
+|----------|-----------|------|
+| SORTED_OUTPUT | Name: sort, sorted, order | `result == sorted(result)` |
+| PERMUTATION | Sort function + returns same collection type | `sorted(result) == sorted(input)` |
+| BOUNDED_OUTPUT | Name: clamp, bound, clip | `lo <= result <= hi` |
+| SEARCH_RESULT | Name: search, find, lookup | `result in collection if found` |
+| DETERMINISTIC | Any PURE function | `f(x) == f(x)` |
+| NO_CRASH | Any PURE function | `f(x)` doesn't raise |
+| IDEMPOTENT | Name: normalize, clean, strip, flatten, format | `f(f(x)) == f(x)` |
+| COMMUTATIVE | Name: add, merge, union + 2 same-type params | `f(a,b) == f(b,a)` |
+| INVERSE_PAIR | Name pairs: encode/decode, serialize/deserialize, to_X/from_X | `g(f(x)) == x` |
+| LENGTH_PRESERVED | Name: map, transform, double + list→list | `len(f(x)) == len(x)` |
+| KEYS_PRESERVED | Name: transform, update, modify + dict→dict | `keys(f(d)) == keys(d)` |
+| NO_DUPLICATES | Name: unique, distinct, dedup | `len(f(x)) == len(set(f(x)))` |
+
+INVERSE_PAIR requires `extract_cross_function()` which sees all functions in a file.
+
 ## Critical Gotchas (Learned from Past Bugs)
 
 ### 1. ALWAYS use `uv run` for subprocess commands
@@ -77,7 +99,7 @@ The system Python (`C:\Python313\python.exe`) does NOT have project dependencies
 The orchestrator uses `sys.executable` to spawn subprocess pytest — this works correctly ONLY when the parent process is the venv Python (i.e., when run via `uv run`).
 
 ### 2. Hypothesis test templates use `.format()` — escape braces
-The DETERMINISTIC and NO_CRASH templates in `orchestrator.py` are Python code strings rendered via `.format(module=..., fn=...)`. Literal braces in the generated code (dict literals, f-string braces) MUST be doubled: `{{` and `}}`. Single `{module}` and `{fn}` are format placeholders.
+The templates in `orchestrator.py` are Python code strings rendered via `.format(module=..., fn=...)`. Literal braces in the generated code (dict literals, f-string braces) MUST be doubled: `{{` and `}}`. Single `{module}` and `{fn}` are format placeholders. INVERSE_PAIR template also uses `{inverse}`.
 
 ### 3. Temp test file prefix must be `test_forge_`
 Hypothesis test files are written to temp files and run with pytest. The prefix MUST start with `test_` (pytest's collection pattern). Previous bug: used `forge_test_` prefix which pytest ignored.
@@ -103,6 +125,12 @@ In the DETERMINISTIC template, `r1 == r2` returns an array for numpy, not a bool
 ### 10. Patches must be applied bottom-up (reverse line order)
 `PatchApplicator` sorts patches by `line_start` descending before applying. This prevents earlier patches from shifting line numbers that later patches depend on.
 
+### 11. R007 (missing return) must handle try/except and else blocks
+The missing-return rule checks if a function has branches with returns but can fall through to implicit None. It must treat `except`, `finally`, and `else` blocks as terminal paths — if they contain a return, the function is complete. Previous bug: R007 flagged try/except functions as missing returns.
+
+### 12. Rule modules follow a strict interface
+Each rule in `forge/fixers/rules/` must export `detect(source: str, file_path: str) -> list[Patch]`. Register new rules in `forge/fixers/rule_engine.py` by importing and adding to the `RULES` list.
+
 ## Test Structure
 
 ```
@@ -113,17 +141,26 @@ tests/
 │   ├── impure_functions.py        # I/O, global state, side effects
 │   ├── mixed_file.py              # mix of pure/impure
 │   ├── fixable_code.py            # mutable defaults, bare excepts
-│   └── numpy_functions.py         # lrelu, sigmoid, normalize
-├── unit/                          # 30+ unit tests
-│   ├── test_verifier.py           # includes numpy strategy tests
+│   ├── numpy_functions.py         # lrelu, sigmoid, normalize
+│   ├── buggy_code.py              # intentional bugs for R003-R008
+│   └── property_functions.py      # idempotent, commutative, inverse, etc.
+├── unit/                          # 50+ unit tests
+│   ├── test_verifier.py           # includes numpy + new property templates
 │   ├── test_pipeline.py           # includes numpy e2e test
+│   ├── test_intent.py             # includes 7 new property detection tests
 │   ├── test_llm_fixer.py          # mocked API tests
+│   ├── test_rules_none_check.py   # R003 tests
+│   ├── test_rules_division.py     # R004 tests
+│   ├── test_rules_unused_var.py   # R005 tests
+│   ├── test_rules_secrets.py      # R006 tests
+│   ├── test_rules_missing_return.py # R007 tests
+│   ├── test_rules_eval.py         # R008 tests
 │   └── ...
 └── e2e/
     └── test_cli.py                # CLI integration tests
 ```
 
-**114 tests total.** Pipeline/verifier tests are slow (~12 min) due to Hypothesis property testing in subprocesses.
+**153 tests total.** Pipeline/verifier tests are slow (~8 min) due to Hypothesis property testing in subprocesses.
 
 ## Configuration
 
@@ -149,11 +186,23 @@ enabled = true
 
 ## Fix Rules
 
-| Rule ID | Description | Confidence |
-|---------|-------------|------------|
-| FORGE-R001 | Mutable default arguments → None sentinel | 0.95 |
-| FORGE-R002 | Bare `except:` → `except Exception:` | 0.95 |
-| LLM-* | LLM-assisted fixes for failed verifications | 0.70 |
+| Rule ID | Description | Confidence | Kind |
+|---------|-------------|------------|------|
+| FORGE-R001 | Mutable default arguments → None sentinel | 0.95 | CORRECTNESS |
+| FORGE-R002 | Bare `except:` → `except Exception:` | 0.95 | CORRECTNESS |
+| FORGE-R003 | Missing None check on Optional params | 0.80 | CORRECTNESS |
+| FORGE-R004 | Unguarded division (divisor may be zero) | 0.70 | CORRECTNESS |
+| FORGE-R005 | Unused variable (assigned, never read) | 0.60 | STYLE |
+| FORGE-R006 | Hardcoded secret → `os.environ.get()` | 0.85 | SECURITY |
+| FORGE-R007 | Missing return in branch (implicit None) | 0.70 | CORRECTNESS |
+| FORGE-R008 | Unsafe eval/exec on non-literal input | 0.90 | SECURITY |
+| LLM-* | LLM-assisted fixes for failed verifications | 0.70 | varies |
+
+### Confidence Tiers
+- 0.85-0.95: Definite bugs or security issues (R001, R002, R006, R008)
+- 0.7-0.8: Likely bugs with some ambiguity (R003, R004, R007)
+- 0.6: Possible issues requiring human judgment (R005)
+- 0.7: LLM-proposed fixes (always safety-gated)
 
 ## Conventions
 
@@ -163,3 +212,4 @@ enabled = true
 - Tests use pytest fixtures, not unittest.TestCase
 - Commit messages: `feat:`, `fix:`, `test:`, `chore:`, `docs:` prefixes
 - Version in both `pyproject.toml` and `forge/__init__.py` — keep in sync
+- Each fix rule gets its own file in `forge/fixers/rules/` + its own test file
