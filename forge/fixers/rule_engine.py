@@ -4,13 +4,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from forge.fixers.rules import bare_except, mutable_default
+from forge.fixers.rules import (
+    bare_except, mutable_default, none_check, division_guard,
+    unused_var, hardcoded_secret, missing_return, unsafe_eval,
+)
 from forge.patcher.patch import Patch
 
 # All available rules
 RULES = [
     mutable_default,
     bare_except,
+    none_check,
+    division_guard,
+    unused_var,
+    hardcoded_secret,
+    missing_return,
+    unsafe_eval,
 ]
 
 
