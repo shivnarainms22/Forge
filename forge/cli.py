@@ -88,5 +88,10 @@ version = "0.1.0"
 [verify]
 max_examples = 500
 timeout_seconds = 60
+
+[llm]
+model = "claude-sonnet-4-6"
+max_attempts = 3
+enabled = true
 """)
     click.echo(f"Created {config_path}")

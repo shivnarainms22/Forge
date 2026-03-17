@@ -1,6 +1,6 @@
 [project]
 name = "forge"
-version = "0.2.0"
+version = "0.3.0"
 description = "Verify and harden LLM-generated Python code"
 readme = "README.md"
 authors = [
@@ -12,6 +12,9 @@ dependencies = [
     "tree-sitter>=0.24",
     "tree-sitter-python>=0.23",
 ]
+
+[project.optional-dependencies]
+llm = ["anthropic>=0.40"]
 
 [project.scripts]
 forge = "forge.cli:main"
@@ -29,4 +32,5 @@ dev = [
     "hypothesis>=6.100",
     "mypy>=1.10",
     "ruff>=0.5",
+    "numpy>=2.0",
 ]
