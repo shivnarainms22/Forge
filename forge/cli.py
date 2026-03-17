@@ -18,7 +18,8 @@ def main():
 @click.argument("path", type=click.Path(exists=True))
 @click.option("--accept", is_flag=True, help="Apply fixes that pass safety gates.")
 @click.option("--dry-run", is_flag=True, help="Report fixes without applying them.")
-def verify(path: str, accept: bool, dry_run: bool):
+@click.option("--no-llm", is_flag=True, help="Skip LLM-assisted fixes.")
+def verify(path: str, accept: bool, dry_run: bool, no_llm: bool):
     """Verify a Python file or directory."""
     from forge.pipeline import Pipeline
 
@@ -31,7 +32,7 @@ def verify(path: str, accept: bool, dry_run: bool):
     click.echo()
 
     pipeline = Pipeline()
-    result = pipeline.run(file_path, accept=accept, dry_run=dry_run)
+    result = pipeline.run(file_path, accept=accept, dry_run=dry_run, no_llm=no_llm)
     click.echo(result.report)
 
     if result.patches and not accept and not dry_run:

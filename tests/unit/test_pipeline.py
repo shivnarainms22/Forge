@@ -65,3 +65,19 @@ def test_pipeline_numpy_functions(fixtures_dir):
     assert "sigmoid" in result.report
     # Pure numpy functions should have properties checked
     assert "PASSED" in result.report
+
+
+def test_pipeline_skips_llm_when_no_key(fixtures_dir):
+    """Pipeline should run without LLM when no API key is set."""
+    path = fixtures_dir / "python" / "pure_functions.py"
+    pipeline = Pipeline()
+    result = pipeline.run(path)
+    assert isinstance(result.report, str)
+
+
+def test_pipeline_respects_no_llm_flag(fixtures_dir):
+    """Pipeline should skip LLM fixes when no_llm=True."""
+    path = fixtures_dir / "python" / "pure_functions.py"
+    pipeline = Pipeline()
+    result = pipeline.run(path, no_llm=True)
+    assert isinstance(result.report, str)

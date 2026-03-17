@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from forge.fixers.llm_fixer import LLMFixer
 from forge.fixers.rule_engine import RuleEngine
 from forge.input.project_scanner import ProjectScanner
 from forge.intent.extractor import IntentExtractor
@@ -38,25 +39,28 @@ class Pipeline:
         self._rule_engine = RuleEngine()
         self._scanner = ProjectScanner()
         self._applicator = PatchApplicator()
+        self._llm_fixer = LLMFixer()
 
     def run(
         self,
         path: Path,
         accept: bool = False,
         dry_run: bool = False,
+        no_llm: bool = False,
     ) -> PipelineResult:
         """Run pipeline on a file or directory.
 
         accept: if True, apply fixes that pass safety gates
         dry_run: if True, report what would be fixed without changing anything
+        no_llm: if True, skip LLM-assisted fixes
         """
         # Handle directory scanning
         if path.is_dir():
-            return self._run_project(path, accept=accept, dry_run=dry_run)
-        return self._run_file(path, accept=accept, dry_run=dry_run)
+            return self._run_project(path, accept=accept, dry_run=dry_run, no_llm=no_llm)
+        return self._run_file(path, accept=accept, dry_run=dry_run, no_llm=no_llm)
 
     def _run_project(
-        self, directory: Path, accept: bool, dry_run: bool
+        self, directory: Path, accept: bool, dry_run: bool, no_llm: bool = False
     ) -> PipelineResult:
         """Run pipeline on all Python files in a directory."""
         files = self._scanner.scan(directory)
@@ -74,7 +78,7 @@ class Pipeline:
         all_apply_results = []
 
         for file_path in files:
-            result = self._run_file(file_path, accept=accept, dry_run=dry_run)
+            result = self._run_file(file_path, accept=accept, dry_run=dry_run, no_llm=no_llm)
             all_reports.append(result.report)
             all_patches.extend(result.patches)
             all_apply_results.extend(result.apply_results)
@@ -87,7 +91,7 @@ class Pipeline:
         )
 
     def _run_file(
-        self, path: Path, accept: bool, dry_run: bool
+        self, path: Path, accept: bool, dry_run: bool, no_llm: bool = False
     ) -> PipelineResult:
         """Run pipeline on a single file."""
         # Step 1: Parse
@@ -144,11 +148,42 @@ class Pipeline:
         # Step 5: Rule-based fix detection
         patches = self._rule_engine.scan(path)
 
+        # Step 5.5: LLM-assisted fixes for failed verifications
+        llm_patches: list[Patch] = []
+        if not no_llm and self._llm_fixer.available:
+            for fr in function_reports:
+                for vr in fr.results:
+                    if vr.status == VerificationStatus.FAILED:
+                        parsed_fn = next(
+                            (pf for pf in parsed_functions if pf.name == fr.name),
+                            None,
+                        )
+                        if parsed_fn is None:
+                            continue
+                        llm_result = self._llm_fixer.fix(
+                            function_source=parsed_fn.source_text,
+                            verification_result=vr,
+                            file_path=str(path),
+                            line_start=parsed_fn.start_line,
+                            line_end=parsed_fn.end_line,
+                            imports=list(self._parser.last_imports) if self._parser.last_imports else None,
+                        )
+                        patch = llm_result.to_patch(
+                            file_path=str(path),
+                            line_start=parsed_fn.start_line,
+                            line_end=parsed_fn.end_line,
+                            old_source=parsed_fn.source_text,
+                        )
+                        if patch is not None:
+                            llm_patches.append(patch)
+
+        all_patches = patches + llm_patches
+
         # Step 6: Apply fixes if requested
         apply_results = []
-        if patches and (accept or dry_run):
+        if all_patches and (accept or dry_run):
             apply_results = self._applicator.apply_with_gates(
-                patches, dry_run=dry_run
+                all_patches, dry_run=dry_run
             )
 
         # Step 7: Generate report
@@ -156,13 +191,13 @@ class Pipeline:
             file_path=str(path),
             function_reports=function_reports,
             gate_summary=gate_summary,
-            patches=patches,
+            patches=all_patches,
             apply_results=apply_results if apply_results else None,
         )
 
         return PipelineResult(
             report=report,
-            patches=patches,
+            patches=all_patches,
             apply_results=apply_results,
         )
 
