@@ -104,3 +104,98 @@ def test_pure_function_gets_no_crash():
     props = extractor.extract(fn)
     kinds = [p.kind for p in props]
     assert PropertyKind.NO_CRASH in kinds
+
+
+def test_idempotent_detected():
+    fn = _make_fn(
+        "normalize_text",
+        [UIRParam("text", UIRType(kind=TypeKind.STRING))],
+        UIRType(kind=TypeKind.STRING),
+    )
+    extractor = IntentExtractor()
+    props = extractor.extract(fn)
+    kinds = [p.kind for p in props]
+    assert PropertyKind.IDEMPOTENT in kinds
+
+
+def test_commutative_detected():
+    fn = _make_fn(
+        "add_values",
+        [
+            UIRParam("a", UIRType(kind=TypeKind.INT)),
+            UIRParam("b", UIRType(kind=TypeKind.INT)),
+        ],
+        UIRType(kind=TypeKind.INT),
+    )
+    extractor = IntentExtractor()
+    props = extractor.extract(fn)
+    kinds = [p.kind for p in props]
+    assert PropertyKind.COMMUTATIVE in kinds
+
+
+def test_commutative_not_detected_different_types():
+    fn = _make_fn(
+        "add_values",
+        [
+            UIRParam("a", UIRType(kind=TypeKind.INT)),
+            UIRParam("b", UIRType(kind=TypeKind.STRING)),
+        ],
+        UIRType(kind=TypeKind.INT),
+    )
+    extractor = IntentExtractor()
+    props = extractor.extract(fn)
+    kinds = [p.kind for p in props]
+    assert PropertyKind.COMMUTATIVE not in kinds
+
+
+def test_length_preserved_detected():
+    fn = _make_fn(
+        "double_each",
+        [UIRParam("xs", UIRType(kind=TypeKind.LIST, params=[UIRType(kind=TypeKind.INT)]))],
+        UIRType(kind=TypeKind.LIST, params=[UIRType(kind=TypeKind.INT)]),
+    )
+    extractor = IntentExtractor()
+    props = extractor.extract(fn)
+    kinds = [p.kind for p in props]
+    assert PropertyKind.LENGTH_PRESERVED in kinds
+
+
+def test_keys_preserved_detected():
+    fn = _make_fn(
+        "transform_values",
+        [UIRParam("data", UIRType(kind=TypeKind.MAP))],
+        UIRType(kind=TypeKind.MAP),
+    )
+    extractor = IntentExtractor()
+    props = extractor.extract(fn)
+    kinds = [p.kind for p in props]
+    assert PropertyKind.KEYS_PRESERVED in kinds
+
+
+def test_no_duplicates_detected():
+    fn = _make_fn(
+        "unique_items",
+        [UIRParam("xs", UIRType(kind=TypeKind.LIST, params=[UIRType(kind=TypeKind.INT)]))],
+        UIRType(kind=TypeKind.LIST, params=[UIRType(kind=TypeKind.INT)]),
+    )
+    extractor = IntentExtractor()
+    props = extractor.extract(fn)
+    kinds = [p.kind for p in props]
+    assert PropertyKind.NO_DUPLICATES in kinds
+
+
+def test_inverse_pair_detected():
+    fn_encode = _make_fn(
+        "encode_text",
+        [UIRParam("text", UIRType(kind=TypeKind.STRING))],
+        UIRType(kind=TypeKind.STRING),
+    )
+    fn_decode = _make_fn(
+        "decode_text",
+        [UIRParam("text", UIRType(kind=TypeKind.STRING))],
+        UIRType(kind=TypeKind.STRING),
+    )
+    extractor = IntentExtractor()
+    props = extractor.extract_cross_function([fn_encode, fn_decode])
+    kinds = [p.kind for p in props]
+    assert PropertyKind.INVERSE_PAIR in kinds
