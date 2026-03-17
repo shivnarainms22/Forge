@@ -88,7 +88,7 @@ def _check_function(func_lines: list[str], offset: int, file_path: str, patches:
                 else_has_return = True
 
         if indent == body_indent:
-            if stripped.startswith("else:"):
+            if stripped.startswith("else:") or stripped.startswith("except") or stripped.startswith("finally:"):
                 in_else_block = True
                 else_has_return = False
             elif stripped.startswith("return ") or stripped == "return":

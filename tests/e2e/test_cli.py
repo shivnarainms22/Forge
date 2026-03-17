@@ -12,7 +12,7 @@ def test_verify_nonexistent_file():
 def test_version():
     runner = CliRunner()
     result = runner.invoke(main, ["--version"])
-    assert "0.3.0" in result.output
+    assert "0.4.0" in result.output
 
 
 def test_diff_command(fixtures_dir):
