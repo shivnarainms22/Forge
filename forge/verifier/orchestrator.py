@@ -251,6 +251,82 @@ TEST_TEMPLATES: dict[PropertyKind, str] = {
             except Exception as e:
                 raise AssertionError(f"Crashed with: {{e}}")
     """),
+
+    PropertyKind.IDEMPOTENT: textwrap.dedent("""\
+        from hypothesis import given, settings
+        from hypothesis import strategies as st
+        from {module} import {fn}
+
+        @settings(max_examples=200)
+        @given(st.text(max_size=50))
+        def test_idempotent(x):
+            r1 = {fn}(x)
+            r2 = {fn}(r1)
+            assert r1 == r2, f"Not idempotent: f(f(x))={{r2}} != f(x)={{r1}}"
+    """),
+
+    PropertyKind.COMMUTATIVE: textwrap.dedent("""\
+        from hypothesis import given, settings
+        from hypothesis import strategies as st
+        from {module} import {fn}
+
+        @settings(max_examples=200)
+        @given(
+            st.integers(min_value=-1000, max_value=1000),
+            st.integers(min_value=-1000, max_value=1000),
+        )
+        def test_commutative(a, b):
+            assert {fn}(a, b) == {fn}(b, a), f"Not commutative: f({{a}},{{b}}) != f({{b}},{{a}})"
+    """),
+
+    PropertyKind.INVERSE_PAIR: textwrap.dedent("""\
+        from hypothesis import given, settings
+        from hypothesis import strategies as st
+        from {module} import {fn}, {inverse}
+
+        @settings(max_examples=200)
+        @given(st.text(max_size=50))
+        def test_inverse_pair(x):
+            encoded = {fn}(x)
+            decoded = {inverse}(encoded)
+            assert decoded == x, f"Not inverse: decode(encode(x))={{decoded}} != {{x}}"
+    """),
+
+    PropertyKind.LENGTH_PRESERVED: textwrap.dedent("""\
+        from hypothesis import given, settings
+        from hypothesis import strategies as st
+        from {module} import {fn}
+
+        @settings(max_examples=200)
+        @given(st.lists(st.integers(min_value=-100, max_value=100)))
+        def test_length_preserved(xs):
+            result = {fn}(xs)
+            assert len(result) == len(xs), f"Length changed: {{len(result)}} != {{len(xs)}}"
+    """),
+
+    PropertyKind.KEYS_PRESERVED: textwrap.dedent("""\
+        from hypothesis import given, settings
+        from hypothesis import strategies as st
+        from {module} import {fn}
+
+        @settings(max_examples=200)
+        @given(st.dictionaries(st.text(min_size=1, max_size=5), st.integers(min_value=-100, max_value=100)))
+        def test_keys_preserved(d):
+            result = {fn}(d)
+            assert set(result.keys()) == set(d.keys()), f"Keys changed: {{set(result.keys())}} != {{set(d.keys())}}"
+    """),
+
+    PropertyKind.NO_DUPLICATES: textwrap.dedent("""\
+        from hypothesis import given, settings
+        from hypothesis import strategies as st
+        from {module} import {fn}
+
+        @settings(max_examples=200)
+        @given(st.lists(st.integers(min_value=-100, max_value=100)))
+        def test_no_duplicates(xs):
+            result = {fn}(xs)
+            assert len(result) == len(set(result)), f"Duplicates found in {{result}}"
+    """),
 }
 
 
@@ -261,6 +337,9 @@ class Verifier:
         template = TEST_TEMPLATES.get(prop.kind)
         if not template:
             return f"# No test template for {prop.kind}"
+        if prop.kind == PropertyKind.INVERSE_PAIR:
+            inverse = prop.params.get("inverse", "")
+            return template.format(module=module_path, fn=prop.function_name, inverse=inverse)
         return template.format(module=module_path, fn=prop.function_name)
 
     def verify(

@@ -115,3 +115,71 @@ def test_verifier_run_numpy_no_crash():
     verifier = Verifier()
     result = verifier.verify(prop, module_path="tests.fixtures.python.numpy_functions")
     assert result.status == VerificationStatus.PASSED
+
+
+def test_verifier_generates_idempotent_test():
+    prop = FormalProperty(
+        kind=PropertyKind.IDEMPOTENT,
+        description="idempotent",
+        function_name="normalize_text",
+    )
+    verifier = Verifier()
+    code = verifier.generate_test_code(prop, module_path="tests.fixtures.python.property_functions")
+    assert "normalize_text" in code
+    assert "idempotent" in code.lower() or "f(f(" in code or "==" in code
+
+
+def test_verifier_generates_commutative_test():
+    prop = FormalProperty(
+        kind=PropertyKind.COMMUTATIVE,
+        description="commutative",
+        function_name="add_values",
+    )
+    verifier = Verifier()
+    code = verifier.generate_test_code(prop, module_path="tests.fixtures.python.property_functions")
+    assert "add_values" in code
+
+
+def test_verifier_generates_length_preserved_test():
+    prop = FormalProperty(
+        kind=PropertyKind.LENGTH_PRESERVED,
+        description="length preserved",
+        function_name="double_each",
+    )
+    verifier = Verifier()
+    code = verifier.generate_test_code(prop, module_path="tests.fixtures.python.property_functions")
+    assert "double_each" in code
+    assert "len" in code
+
+
+def test_verifier_run_idempotent():
+    prop = FormalProperty(
+        kind=PropertyKind.IDEMPOTENT,
+        description="idempotent",
+        function_name="normalize_text",
+    )
+    verifier = Verifier()
+    result = verifier.verify(prop, module_path="tests.fixtures.python.property_functions")
+    assert result.status == VerificationStatus.PASSED
+
+
+def test_verifier_run_commutative():
+    prop = FormalProperty(
+        kind=PropertyKind.COMMUTATIVE,
+        description="commutative",
+        function_name="add_values",
+    )
+    verifier = Verifier()
+    result = verifier.verify(prop, module_path="tests.fixtures.python.property_functions")
+    assert result.status == VerificationStatus.PASSED
+
+
+def test_verifier_run_length_preserved():
+    prop = FormalProperty(
+        kind=PropertyKind.LENGTH_PRESERVED,
+        description="length preserved",
+        function_name="double_each",
+    )
+    verifier = Verifier()
+    result = verifier.verify(prop, module_path="tests.fixtures.python.property_functions")
+    assert result.status == VerificationStatus.PASSED
