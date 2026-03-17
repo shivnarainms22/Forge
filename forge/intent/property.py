@@ -15,6 +15,10 @@ class PropertyKind(Enum):
     NO_CRASH = auto()
     LENGTH_PRESERVED = auto()
     IDEMPOTENT = auto()
+    COMMUTATIVE = auto()
+    INVERSE_PAIR = auto()
+    KEYS_PRESERVED = auto()
+    NO_DUPLICATES = auto()
 
 
 @dataclass
