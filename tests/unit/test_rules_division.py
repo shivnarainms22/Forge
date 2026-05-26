@@ -43,3 +43,23 @@ def test_ignores_literal_divisor():
 '''
     patches = division_guard.detect(source, "test.py")
     assert len(patches) == 0
+
+
+def test_ignores_division_inside_string_or_comment():
+    src = 'def f(a):\n    note = "compute a / b"  # ratio = x / y\n    return note\n'
+    assert division_guard.detect(src, "test.py") == []
+
+
+def test_ignores_percent_string_formatting():
+    src = 'def g(name):\n    return "hello %s" % name\n'
+    assert division_guard.detect(src, "test.py") == []
+
+
+def test_detects_division_in_nested_function():
+    src = "def outer(a, b):\n    def inner():\n        return a / b\n    return inner\n"
+    assert len(division_guard.detect(src, "test.py")) == 1
+
+
+def test_findings_are_not_auto_fixable():
+    p = division_guard.detect("def f(a, b):\n    return a / b\n", "test.py")[0]
+    assert p.auto_fixable is False
