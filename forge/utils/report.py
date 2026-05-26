@@ -113,20 +113,36 @@ class ReportGenerator:
                         lines.append(f"  - Tested {r.examples_tested} examples")
                 lines.append("")
 
-        # Proposed fixes
+        # Proposed fixes vs. detect-only findings
         if patches:
-            lines.append("## Proposed Fixes")
-            lines.append("")
-            for p in patches:
-                source_label = "Rule" if p.strategy == FixStrategy.RULE_BASED else "LLM"
-                lines.append(f"- **[{source_label}: {p.rule_id}]** `{p.file}:{p.line_start}` — {p.description}")
-                lines.append(f"  - Confidence: {p.confidence}")
-                if apply_results:
-                    matching = [r for r in apply_results if r.patch is p]
-                    if matching:
-                        r = matching[0]
-                        status = "APPLIED" if r.applied else "NOT APPLIED"
-                        lines.append(f"  - Status: {status} — {r.message}")
-            lines.append("")
+            fixes = [p for p in patches if getattr(p, "auto_fixable", True)]
+            findings = [p for p in patches if not getattr(p, "auto_fixable", True)]
+
+            if fixes:
+                lines.append("## Proposed Fixes")
+                lines.append("")
+                for p in fixes:
+                    self._render_patch(lines, p, apply_results)
+                lines.append("")
+
+            if findings:
+                lines.append("## Findings — Manual Review")
+                lines.append("")
+                lines.append("_These issues were detected but cannot be auto-fixed safely._")
+                lines.append("")
+                for p in findings:
+                    self._render_patch(lines, p, apply_results)
+                lines.append("")
 
         return "\n".join(lines)
+
+    def _render_patch(self, lines: list[str], p, apply_results) -> None:
+        source_label = "Rule" if p.strategy == FixStrategy.RULE_BASED else "LLM"
+        lines.append(f"- **[{source_label}: {p.rule_id}]** `{p.file}:{p.line_start}` — {p.description}")
+        lines.append(f"  - Confidence: {p.confidence}")
+        if apply_results:
+            matching = [r for r in apply_results if r.patch is p]
+            if matching:
+                r = matching[0]
+                status = "APPLIED" if r.applied else "NOT APPLIED"
+                lines.append(f"  - Status: {status} — {r.message}")

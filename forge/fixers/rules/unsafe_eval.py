@@ -1,46 +1,39 @@
-"""Fix unsafe eval/exec — detect eval() or exec() on non-literal input."""
+"""Flag unsafe eval/exec — builtin eval()/exec() on non-literal input."""
 
 from __future__ import annotations
 
-import re
+import ast
 
+from forge.fixers.rules import _ast_utils as au
 from forge.patcher.patch import Patch, PatchKind
 
 RULE_ID = "FORGE-R008-unsafe-eval"
 DESCRIPTION = "Unsafe eval/exec — arbitrary code execution risk"
 
-# Match eval(...) or exec(...) calls
-EVAL_EXEC_RE = re.compile(r"\b(eval|exec)\s*\((.+?)\)")
-
-# Match string literals (safe): "...", '...', but NOT f"..." or f'...'
-SAFE_LITERAL_RE = re.compile(r"""^["'][^"']*["']$""")
-
 
 def detect(source: str, file_path: str) -> list[Patch]:
-    """Find eval/exec calls on non-literal arguments."""
-    patches = []
-    lines = source.splitlines(keepends=True)
-
-    for i, line in enumerate(lines):
-        for m in EVAL_EXEC_RE.finditer(line):
-            func_name = m.group(1)
-            arg = m.group(2).strip()
-
-            # Safe: eval("literal string")
-            if SAFE_LITERAL_RE.match(arg):
-                continue
-
-            # Unsafe: f-strings, variables, expressions
-            patches.append(Patch(
-                file=file_path,
-                line_start=i + 1,
-                line_end=i + 1,
-                old_code=line.rstrip("\n"),
-                new_code=line.rstrip("\n"),
-                rule_id=RULE_ID,
-                description=f"{DESCRIPTION}: {func_name}()",
-                kind=PatchKind.SECURITY,
-                confidence=0.9,
-            ))
-
+    tree = au.parse(source)
+    if tree is None:
+        return []
+    lines = source.splitlines()
+    patches: list[Patch] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        if node.func.id not in ("eval", "exec"):
+            continue
+        if (
+            node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            continue  # eval("literal") is safe
+        ln = node.lineno
+        line = lines[ln - 1] if ln - 1 < len(lines) else ""
+        patches.append(Patch(
+            file=file_path, line_start=ln, line_end=ln,
+            old_code=line, new_code=line,
+            rule_id=RULE_ID, description=f"{DESCRIPTION}: {node.func.id}()",
+            kind=PatchKind.SECURITY, confidence=0.9, auto_fixable=False,
+        ))
     return patches

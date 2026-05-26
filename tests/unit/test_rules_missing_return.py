@@ -40,3 +40,25 @@ def test_detects_if_return_no_else():
 '''
     patches = missing_return.detect(source, "test.py")
     assert len(patches) == 1
+
+
+def test_ignores_try_except_that_returns():
+    src = ("def f(x):\n    try:\n        return int(x)\n"
+           "    except ValueError:\n        return 0\n")
+    assert missing_return.detect(src, "test.py") == []
+
+
+def test_detects_in_nested_function():
+    src = ("def outer(v):\n    def inner(x):\n        if x > 0:\n"
+           "            return 1\n    return inner\n")
+    assert len(missing_return.detect(src, "test.py")) == 1
+
+
+def test_ignores_async_complete():
+    src = "async def f(x):\n    if x:\n        return 1\n    else:\n        return 2\n"
+    assert missing_return.detect(src, "test.py") == []
+
+
+def test_findings_are_not_auto_fixable():
+    src = "def f(x):\n    if x > 0:\n        return 1\n"
+    assert missing_return.detect(src, "test.py")[0].auto_fixable is False

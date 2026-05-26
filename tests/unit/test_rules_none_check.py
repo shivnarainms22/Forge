@@ -36,3 +36,21 @@ def test_ignores_non_optional():
 '''
     patches = none_check.detect(source, "test.py")
     assert len(patches) == 0
+
+
+def test_skips_optional_param_with_none_default():
+    source = '''def greet(name: str | None = None) -> str:
+    return f"hi {name}"
+'''
+    assert none_check.detect(source, "test.py") == []
+
+
+def test_handles_async_and_multiline_signature():
+    source = '''async def fetch(
+    user_id: int | None,
+) -> str:
+    return f"{user_id}"
+'''
+    patches = none_check.detect(source, "test.py")
+    assert len(patches) == 1
+    assert "if user_id is None:" in patches[0].new_code
