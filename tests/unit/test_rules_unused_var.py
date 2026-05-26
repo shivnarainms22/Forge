@@ -40,3 +40,18 @@ def test_ignores_augmented_assignment():
 '''
     patches = unused_var.detect(source, "test.py")
     assert len(patches) == 0
+
+
+def test_ignores_var_used_by_closure():
+    src = "def outer():\n    cfg = load()\n    def inner():\n        return cfg\n    return inner\n"
+    assert unused_var.detect(src, "test.py") == []
+
+
+def test_ignores_global_declared():
+    src = "def f():\n    global COUNT\n    COUNT = 1\n"
+    assert unused_var.detect(src, "test.py") == []
+
+
+def test_findings_are_not_auto_fixable():
+    p = unused_var.detect("def f(xs):\n    t = len(xs)\n    return 1\n", "test.py")[0]
+    assert p.auto_fixable is False

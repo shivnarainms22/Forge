@@ -1,80 +1,52 @@
-"""Fix unused variables — detect assignments where the variable is never read."""
+"""Flag unused variables — simple assignment never read in its function."""
 
 from __future__ import annotations
 
-import re
+import ast
 
+from forge.fixers.rules import _ast_utils as au
 from forge.patcher.patch import Patch, PatchKind
 
 RULE_ID = "FORGE-R005-unused-var"
 DESCRIPTION = "Unused variable"
 
-# Match simple assignments: name = expr (not augmented like +=)
-ASSIGN_RE = re.compile(r"^(\s+)(\w+)\s*=(?!=)\s*(.+)$")
-
 
 def detect(source: str, file_path: str) -> list[Patch]:
-    """Find variables that are assigned but never used."""
-    patches = []
-    lines = source.splitlines(keepends=True)
+    tree = au.parse(source)
+    if tree is None:
+        return []
+    lines = source.splitlines()
+    patches: list[Patch] = []
+    for func in au.iter_functions(tree):
+        # Names loaded anywhere in the function (including nested closures) are
+        # "used" — walking the full subtree keeps us conservative.
+        loaded = {
+            n.id for n in ast.walk(func)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+        }
+        declared: set[str] = set()
+        for node in au.walk_local(func):
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                declared.update(node.names)
 
-    func_ranges = _find_function_ranges(lines)
-
-    for start, end in func_ranges:
-        func_lines = lines[start:end]
-        _check_function(func_lines, start, file_path, patches)
-
-    return patches
-
-
-def _find_function_ranges(lines: list[str]) -> list[tuple[int, int]]:
-    """Find (start, end) line indices for each function."""
-    ranges = []
-    func_start = None
-
-    for i, line in enumerate(lines):
-        if line.lstrip().startswith("def "):
-            if func_start is not None:
-                ranges.append((func_start, i))
-            func_start = i
-        elif func_start is not None and line.strip() and not line[0].isspace():
-            ranges.append((func_start, i))
-            func_start = None
-
-    if func_start is not None:
-        ranges.append((func_start, len(lines)))
-
-    return ranges
-
-
-def _check_function(func_lines: list[str], offset: int, file_path: str, patches: list[Patch]):
-    """Check a function for unused variables."""
-    assignments: list[tuple[int, str, str]] = []
-
-    for j, line in enumerate(func_lines):
-        m = ASSIGN_RE.match(line.rstrip("\n"))
-        if m:
-            name = m.group(2)
-            if name.startswith("_") or name in ("self", "cls"):
+        for node in au.walk_local(func):
+            if not (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
                 continue
-            assignments.append((j, name, line))
-
-    for j, name, line in assignments:
-        other_lines = func_lines[:j] + func_lines[j + 1:]
-        other_text = "".join(other_lines)
-
-        if re.search(rf"\b{re.escape(name)}\b", other_text):
-            continue
-
-        line_num = offset + j + 1
-        patches.append(Patch(
-            file=file_path,
-            line_start=line_num,
-            line_end=line_num,
-            old_code=line.rstrip("\n"),
-            new_code=line.rstrip("\n"),
-            rule_id=RULE_ID,
-            description=f"{DESCRIPTION}: {name}",
-            kind=PatchKind.STYLE,
-            confidence=0.6,
-        ))
+            name = node.targets[0].id
+            if name.startswith("_") or name in ("self", "cls") or name in declared:
+                continue
+            if name in loaded:
+                continue
+            ln = node.lineno
+            line = lines[ln - 1] if ln - 1 < len(lines) else ""
+            patches.append(Patch(
+                file=file_path, line_start=ln, line_end=ln,
+                old_code=line, new_code=line,
+                rule_id=RULE_ID, description=f"{DESCRIPTION}: {name}",
+                kind=PatchKind.STYLE, confidence=0.6, auto_fixable=False,
+            ))
+    return patches
