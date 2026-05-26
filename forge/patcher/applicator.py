@@ -54,55 +54,61 @@ class PatchApplicator:
             # (avoids line offset issues)
             file_patches.sort(key=lambda p: p.line_start, reverse=True)
 
+            # Filter out patches that never write (reported individually). The
+            # remaining "writable" patches are applied as a group and gated once
+            # per file, so interdependent fixes (e.g. an `import os` insertion
+            # plus the call that uses it) are validated against the final state
+            # rather than inconsistent intermediate states.
+            writable: list[Patch] = []
             for patch in file_patches:
                 if dry_run:
                     results.append(ApplyResult(
                         patch=patch, applied=False, gate_passed=True,
                         message="Dry run — not applied",
                     ))
-                    continue
-
-                if not patch.auto_fixable:
+                elif not patch.auto_fixable:
                     results.append(ApplyResult(
                         patch=patch, applied=False, gate_passed=False,
                         message="flagged — manual fix required",
                     ))
-                    continue
-
-                if patch.old_code == patch.new_code:
+                elif patch.old_code == patch.new_code:
                     results.append(ApplyResult(
                         patch=patch, applied=False, gate_passed=False,
                         message="no-op patch (rule error) — skipped",
                     ))
-                    continue
+                else:
+                    writable.append(patch)
 
-                # Read current content
-                current = file_path.read_text()
+            if not writable:
+                continue
 
-                # Apply patch
-                patched = self._apply_patch(current, patch)
+            applied: list[Patch] = []
+            for patch in writable:
+                patched = self._apply_patch(file_path.read_text(), patch)
                 if patched is None:
                     results.append(ApplyResult(
                         patch=patch, applied=False, gate_passed=False,
                         message="Could not locate code to patch",
                     ))
                     continue
-
-                # Write patched version
                 file_path.write_text(patched)
+                applied.append(patch)
 
-                # Run safety gates
-                gate_result = self._gate_runner.run(file_path)
+            if not applied:
+                continue
 
-                if gate_result.all_passed():
+            gate_result = self._gate_runner.run(file_path)
+            if gate_result.all_passed():
+                for patch in applied:
                     results.append(ApplyResult(
                         patch=patch, applied=True, gate_passed=True,
                         message="All gates passed",
                     ))
-                else:
-                    # Rollback
-                    snapshot.restore(file_path)
-                    failed = ", ".join(gate_result.failed_gates())
+            else:
+                # Roll the whole file back; the fixes are validated as a set.
+                snapshot.restore(file_path)
+                failed = ", ".join(gate_result.failed_gates())
+                for patch in applied:
                     results.append(ApplyResult(
                         patch=patch, applied=False, gate_passed=False,
                         message=f"Gate(s) failed: {failed}",
