@@ -1,3 +1,3 @@
 """Forge — verify and harden LLM-generated code."""
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"

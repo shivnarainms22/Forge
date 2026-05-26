@@ -133,8 +133,8 @@ def test_report_splits_fixes_from_findings():
         gate_summary={},
         patches=[fix, finding],
     )
-    assert "## Fixes Applied" in report
+    assert "## Proposed Fixes" in report
     assert "## Findings — Manual Review" in report
-    # the eval finding must sit under findings, not fixes
+    # the eval finding must sit under findings, not proposed fixes
     assert report.index("FORGE-R006") < report.index("Findings — Manual Review")
     assert report.index("FORGE-R008") > report.index("Findings — Manual Review")

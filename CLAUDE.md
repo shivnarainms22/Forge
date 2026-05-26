@@ -4,7 +4,7 @@
 
 Forge is a Python code verification and hardening tool for LLM-generated code. It uses property-based testing (Hypothesis), purity analysis, rule-based fixes, and LLM-assisted fixes (Claude API) to find and fix bugs.
 
-**Version:** 0.4.0
+**Version:** 0.4.1
 **Python:** >=3.13
 **Package manager:** uv (NOT pip directly)
 
@@ -40,7 +40,7 @@ Pipeline: parse → UIR → intent → cross-function intent → verify → rule
 3. **Intent** — infers testable properties from function signatures/docstrings
 4. **Cross-function intent** — detects inverse pairs (encode/decode etc.) across functions in a file
 5. **Verify** — generates and runs Hypothesis property tests in subprocess
-6. **Rule-fix** — 8 pattern-matching rules (R001-R008)
+6. **Rule-fix** — 8 fix rules (R001-R008); R001/R002 are line-based, R003-R008 are ast-based
 7. **LLM-fix** — Claude API fixes for failed verifications (optional, needs API key)
 8. **Report** — markdown summary with per-function results
 
@@ -57,6 +57,7 @@ Pipeline: parse → UIR → intent → cross-function intent → verify → rule
 | `forge/verifier/numpy_detect.py` | Detect numpy ndarray params for test strategies |
 | `forge/fixers/rule_engine.py` | Deterministic fix rules (registers all 8 rules) |
 | `forge/fixers/rules/` | Individual rule modules (one per rule) |
+| `forge/fixers/rules/_ast_utils.py` | Shared ast helpers for R003-R008 (parse, function iteration, optional/docstring detection, control-flow termination) |
 | `forge/fixers/llm_fixer.py` | Claude API iterative fixer |
 | `forge/fixers/prompt.py` | LLM prompt templates |
 | `forge/patcher/applicator.py` | Patch application with safety gates + rollback |
@@ -122,14 +123,17 @@ In the DETERMINISTIC template, `r1 == r2` returns an array for numpy, not a bool
 ### 9. LLM fixer requires both `anthropic` package AND `ANTHROPIC_API_KEY`
 `LLMFixer.available` checks both. If either is missing, LLM fixes are silently skipped. The `anthropic` package is an optional dependency: `pip install forge[llm]`.
 
-### 10. Patches must be applied bottom-up (reverse line order)
-`PatchApplicator` sorts patches by `line_start` descending before applying. This prevents earlier patches from shifting line numbers that later patches depend on.
+### 10. Patches are applied bottom-up, then gated once per file
+`PatchApplicator` sorts a file's writable patches by `line_start` descending (so earlier patches don't shift later line numbers), applies them all, then runs the safety gates **once** on the final file. On failure the whole file rolls back. This is deliberate: interdependent fixes — e.g. R006 inserting `import os` plus the assignment that uses `os.environ` — must be validated against the final state, not inconsistent intermediate states. Per-patch gating made both fail (undefined `os` / unused `import os`).
 
-### 11. R007 (missing return) must handle try/except and else blocks
-The missing-return rule checks if a function has branches with returns but can fall through to implicit None. It must treat `except`, `finally`, and `else` blocks as terminal paths — if they contain a return, the function is complete. Previous bug: R007 flagged try/except functions as missing returns.
+### 11. R007 (missing return) uses ast control-flow analysis
+R007 flags a value-returning function (not annotated `-> None`) only when `_ast_utils.block_terminates(func.body)` is False — i.e. some path can fall through to implicit None. `block_terminates` treats `return`/`raise`, `if`/`else` where all branches terminate, `try`/`except`/`finally`, and `while True` (no break) as terminal. Do NOT reintroduce the old line-by-line state machine.
 
 ### 12. Rule modules follow a strict interface
-Each rule in `forge/fixers/rules/` must export `detect(source: str, file_path: str) -> list[Patch]`. Register new rules in `forge/fixers/rule_engine.py` by importing and adding to the `RULES` list.
+Each rule in `forge/fixers/rules/` must export `detect(source: str, file_path: str) -> list[Patch]`. Register new rules in `forge/fixers/rule_engine.py` by importing and adding to the `RULES` list. Detect-only rules set `auto_fixable=False` on every Patch they emit.
+
+### 13. Rules R003–R008 parse via stdlib `ast` (see `_ast_utils.py`)
+These rules use Python's `ast`, NOT regex line-scanning. `_ast_utils.parse()` returns `None` on `SyntaxError`, so a rule degrades to "no findings" rather than crashing. Never reintroduce regex scanning of raw source for these rules — that was the source of false positives on `/` and `%` inside strings/comments, `obj.eval()` method calls, `async def`, nested functions, and multiline signatures (the same class of bug as gotcha #5). `_ast_utils` provides `iter_functions`, `walk_local` (no nested-scope descent), `is_optional_annotation`, `is_docstring`, and `block_terminates`.
 
 ## Test Structure
 
@@ -155,12 +159,14 @@ tests/
 │   ├── test_rules_secrets.py      # R006 tests
 │   ├── test_rules_missing_return.py # R007 tests
 │   ├── test_rules_eval.py         # R008 tests
+│   ├── test_ast_utils.py          # shared ast helpers (R003-R008 foundation)
+│   ├── test_applicator_honesty.py # detect-only / no-op patch reporting
 │   └── ...
 └── e2e/
     └── test_cli.py                # CLI integration tests
 ```
 
-**153 tests total.** Pipeline/verifier tests are slow (~8 min) due to Hypothesis property testing in subprocesses.
+**182 tests total.** Pipeline/verifier tests are slow (full suite ~16 min) due to Hypothesis property testing in subprocesses.
 
 ## Configuration
 
@@ -190,13 +196,19 @@ enabled = true
 |---------|-------------|------------|------|
 | FORGE-R001 | Mutable default arguments → None sentinel | 0.95 | CORRECTNESS |
 | FORGE-R002 | Bare `except:` → `except Exception:` | 0.95 | CORRECTNESS |
-| FORGE-R003 | Missing None check on Optional params | 0.80 | CORRECTNESS |
-| FORGE-R004 | Unguarded division (divisor may be zero) | 0.70 | CORRECTNESS |
-| FORGE-R005 | Unused variable (assigned, never read) | 0.60 | STYLE |
-| FORGE-R006 | Hardcoded secret → `os.environ.get()` | 0.85 | SECURITY |
-| FORGE-R007 | Missing return in branch (implicit None) | 0.70 | CORRECTNESS |
-| FORGE-R008 | Unsafe eval/exec on non-literal input | 0.90 | SECURITY |
+| FORGE-R003 | Missing None check on Optional params (skips `= None` defaults) | 0.80 | CORRECTNESS |
+| FORGE-R004 | Unguarded division (divisor may be zero) — *detect-only* | 0.70 | CORRECTNESS |
+| FORGE-R005 | Unused variable (assigned, never read) — *detect-only* | 0.60 | STYLE |
+| FORGE-R006 | Hardcoded secret → `os.environ["VAR"]` (+ inserts `import os`) | 0.85 | SECURITY |
+| FORGE-R007 | Missing return in branch (implicit None) — *detect-only* | 0.70 | CORRECTNESS |
+| FORGE-R008 | Unsafe eval/exec on non-literal input — *detect-only* | 0.90 | SECURITY |
 | LLM-* | LLM-assisted fixes for failed verifications | 0.70 | varies |
+
+**Detect-only rules** (R004, R005, R007, R008) set `Patch.auto_fixable=False`: there is
+no safe automatic choice for what a function should return or whether deleting an
+assignment drops a side effect. The applicator never writes them — it reports them
+under "Findings — Manual Review" rather than claiming they were applied. R003/R006
+are auto-fixable (`auto_fixable=True`).
 
 ### Confidence Tiers
 - 0.85-0.95: Definite bugs or security issues (R001, R002, R006, R008)

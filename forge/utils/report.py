@@ -119,7 +119,7 @@ class ReportGenerator:
             findings = [p for p in patches if not getattr(p, "auto_fixable", True)]
 
             if fixes:
-                lines.append("## Fixes Applied")
+                lines.append("## Proposed Fixes")
                 lines.append("")
                 for p in fixes:
                     self._render_patch(lines, p, apply_results)
