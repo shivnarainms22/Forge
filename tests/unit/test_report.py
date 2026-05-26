@@ -109,3 +109,32 @@ def test_report_distinguishes_fix_sources():
     )
     assert "Rule: FORGE-R001" in report
     assert "LLM: LLM-claude-sonnet-4-6" in report
+
+
+def test_report_splits_fixes_from_findings():
+    from forge.patcher.patch import Patch, PatchKind
+
+    fix = Patch(
+        file="test.py", line_start=1, line_end=1,
+        old_code="x", new_code="y",
+        rule_id="FORGE-R006", description="secret",
+        kind=PatchKind.SECURITY, auto_fixable=True,
+    )
+    finding = Patch(
+        file="test.py", line_start=3, line_end=3,
+        old_code="z", new_code="z",
+        rule_id="FORGE-R008", description="eval",
+        kind=PatchKind.SECURITY, auto_fixable=False,
+    )
+    gen = ReportGenerator()
+    report = gen.generate(
+        file_path="test.py",
+        function_reports=[],
+        gate_summary={},
+        patches=[fix, finding],
+    )
+    assert "## Fixes Applied" in report
+    assert "## Findings — Manual Review" in report
+    # the eval finding must sit under findings, not fixes
+    assert report.index("FORGE-R006") < report.index("Findings — Manual Review")
+    assert report.index("FORGE-R008") > report.index("Findings — Manual Review")

@@ -62,6 +62,20 @@ class PatchApplicator:
                     ))
                     continue
 
+                if not patch.auto_fixable:
+                    results.append(ApplyResult(
+                        patch=patch, applied=False, gate_passed=False,
+                        message="flagged — manual fix required",
+                    ))
+                    continue
+
+                if patch.old_code == patch.new_code:
+                    results.append(ApplyResult(
+                        patch=patch, applied=False, gate_passed=False,
+                        message="no-op patch (rule error) — skipped",
+                    ))
+                    continue
+
                 # Read current content
                 current = file_path.read_text()
 

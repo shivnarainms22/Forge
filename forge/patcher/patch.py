@@ -32,6 +32,7 @@ class Patch:
     kind: PatchKind = PatchKind.STYLE
     strategy: FixStrategy = FixStrategy.RULE_BASED
     confidence: float = 0.9
+    auto_fixable: bool = True
 
     def unified_diff(self) -> str:
         """Return a unified-diff-style representation."""
