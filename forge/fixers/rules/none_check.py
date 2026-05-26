@@ -2,101 +2,93 @@
 
 from __future__ import annotations
 
-import re
+import ast
 
+from forge.fixers.rules import _ast_utils as au
 from forge.patcher.patch import Patch, PatchKind
 
 RULE_ID = "FORGE-R003-none-check"
 DESCRIPTION = "Missing None check on Optional parameter"
 
-# Match "param: X | None" or "param: Optional[X]" in function signatures
-OPTIONAL_UNION_RE = re.compile(r"(\w+)\s*:\s*[^,=]+\|\s*None")
-OPTIONAL_TYPING_RE = re.compile(r"(\w+)\s*:\s*Optional\[")
-
 
 def detect(source: str, file_path: str) -> list[Patch]:
-    """Find Optional params used without None guards."""
-    patches = []
-    lines = source.splitlines(keepends=True)
+    tree = au.parse(source)
+    if tree is None:
+        return []
+    lines = source.splitlines()
+    patches: list[Patch] = []
 
-    for i, line in enumerate(lines):
-        stripped = line.lstrip()
-        if not stripped.startswith("def "):
+    for func in au.iter_functions(tree):
+        candidates = _optional_params_needing_guard(func)
+        if not candidates:
             continue
 
-        # Find optional params in this function signature
-        optional_params = set()
-        for m in OPTIONAL_UNION_RE.finditer(line):
-            optional_params.add(m.group(1))
-        for m in OPTIONAL_TYPING_RE.finditer(line):
-            optional_params.add(m.group(1))
-
-        if not optional_params:
+        anchor, append_after = _guard_anchor(func)
+        if anchor is None or anchor.lineno - 1 >= len(lines):
             continue
+        indent = " " * anchor.col_offset
+        guards = "".join(
+            f"{indent}if {p} is None:\n"
+            f'{indent}    raise ValueError("{p} must not be None")\n'
+            for p in candidates
+        )
+        anchor_line = lines[anchor.lineno - 1]
+        new_code = (
+            (anchor_line + "\n" + guards.rstrip("\n"))
+            if append_after
+            else (guards + anchor_line)
+        )
 
-        # Find function body extent
-        body_indent = ""
-        body_start = i + 1
-        body_end = len(lines)
-        for j in range(i + 1, len(lines)):
-            line_j = lines[j]
-            if not line_j.strip():
-                continue
-            indent = len(line_j) - len(line_j.lstrip())
-            if not body_indent:
-                body_indent = line_j[:indent]
-                body_start = j
-            elif indent == 0 and line_j.strip():
-                body_end = j
-                break
-
-        body_text = "".join(lines[body_start:body_end])
-
-        # Check each optional param
-        for param in optional_params:
-            # Skip if already guarded
-            if re.search(rf"\bif\b.*\b{param}\b\s+is\s+None\b", body_text):
-                continue
-            if re.search(rf"\bif\b.*\b{param}\b\s+is\s+not\s+None\b", body_text):
-                continue
-
-            # Find where to insert guard (after def line + docstring)
-            insert_at = body_start
-            for j in range(i + 1, min(i + 10, len(lines))):
-                line_j = lines[j].strip()
-                if line_j.startswith('"""') or line_j.startswith("'''"):
-                    if line_j.count('"""') >= 2 or line_j.count("'''") >= 2:
-                        insert_at = j + 1
-                        break
-                    quote = line_j[:3]
-                    for k in range(j + 1, min(j + 20, len(lines))):
-                        if quote in lines[k]:
-                            insert_at = k + 1
-                            break
-                    break
-                elif line_j:
-                    insert_at = j
-                    break
-
-            if not body_indent:
-                body_indent = "    "
-
-            guard = f'{body_indent}if {param} is None:\n{body_indent}    raise ValueError("{param} must not be None")\n'
-
-            # Build patch: insert guard at insert_at
-            old_code = lines[insert_at] if insert_at < len(lines) else ""
-            new_code = guard + old_code
-
-            patches.append(Patch(
-                file=file_path,
-                line_start=insert_at + 1,
-                line_end=insert_at + 1,
-                old_code=old_code.rstrip("\n"),
-                new_code=new_code.rstrip("\n"),
-                rule_id=RULE_ID,
-                description=f"{DESCRIPTION}: {param}",
-                kind=PatchKind.CORRECTNESS,
-                confidence=0.8,
-            ))
-
+        patches.append(Patch(
+            file=file_path, line_start=anchor.lineno, line_end=anchor.lineno,
+            old_code=anchor_line, new_code=new_code,
+            rule_id=RULE_ID, description=f"{DESCRIPTION}: {', '.join(candidates)}",
+            kind=PatchKind.CORRECTNESS, confidence=0.8,
+        ))
     return patches
+
+
+def _optional_params_needing_guard(func) -> list[str]:
+    guarded = _guarded_names(func)
+    out: list[str] = []
+    for arg, default in _args_with_defaults(func):
+        if not au.is_optional_annotation(arg.annotation):
+            continue
+        if default is not None and au._is_none(default):  # `= None` is intentional
+            continue
+        if arg.arg in guarded:
+            continue
+        out.append(arg.arg)
+    return out
+
+
+def _args_with_defaults(func):
+    """Yield (arg, default_or_None) for positional + kw-only args."""
+    pos = func.args.posonlyargs + func.args.args
+    defaults = func.args.defaults
+    pad = len(pos) - len(defaults)
+    for i, a in enumerate(pos):
+        yield a, (defaults[i - pad] if i >= pad else None)
+    for a, d in zip(func.args.kwonlyargs, func.args.kw_defaults):
+        yield a, d
+
+
+def _guarded_names(func) -> set[str]:
+    names: set[str] = set()
+    for node in au.walk_local(func):
+        if isinstance(node, ast.If):
+            for n in ast.walk(node.test):
+                if isinstance(n, ast.Name):
+                    names.add(n.id)
+    return names
+
+
+def _guard_anchor(func):
+    """Return (anchor_stmt, append_after). Insert the guard before the anchor
+    unless the only statement is a docstring, in which case append after it."""
+    body = func.body
+    if not body:
+        return None, False
+    if au.is_docstring(body[0]):
+        return (body[1], False) if len(body) > 1 else (body[0], True)
+    return body[0], False
