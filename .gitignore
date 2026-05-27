@@ -18,6 +18,13 @@ wheels/
 # Forge
 .forge/
 
+# Internal docs & assistant notes (kept local, not published)
+docs/
+CLAUDE.md
+
+# Logs
+*.log
+
 # Testing
 .pytest_cache/
 .hypothesis/
