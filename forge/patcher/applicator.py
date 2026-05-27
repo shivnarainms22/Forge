@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from forge.patcher.patch import Patch
-from forge.safety.gate_runner import GateRunner, GateStatus
+from forge.safety.gate_runner import GateRunner
 from forge.safety.snapshot import Snapshot
 
 
@@ -82,6 +82,9 @@ class PatchApplicator:
             if not writable:
                 continue
 
+            # Baseline diagnostics on the original file, before any writes.
+            baseline = self._gate_runner.diagnostics(file_path)
+
             applied: list[Patch] = []
             for patch in writable:
                 patched = self._apply_patch(file_path.read_text(), patch)
@@ -97,22 +100,29 @@ class PatchApplicator:
             if not applied:
                 continue
 
-            gate_result = self._gate_runner.run(file_path)
-            if gate_result.all_passed():
-                for patch in applied:
-                    results.append(ApplyResult(
-                        patch=patch, applied=True, gate_passed=True,
-                        message="All gates passed",
-                    ))
-            else:
-                # Roll the whole file back; the fixes are validated as a set.
+            # Accept the patch set unless it *introduces* a new diagnostic. This
+            # lets a valid fix land on a file that already has unrelated lint/type
+            # issues, while still blocking any patch that breaks something. If a
+            # tool failed to run (timeout / missing), the result is inconclusive
+            # and we roll back to stay safe.
+            after = self._gate_runner.diagnostics(file_path)
+            if baseline.inconclusive or after.inconclusive:
                 snapshot.restore(file_path)
-                failed = ", ".join(gate_result.failed_gates())
-                for patch in applied:
-                    results.append(ApplyResult(
-                        patch=patch, applied=False, gate_passed=False,
-                        message=f"Gate(s) failed: {failed}",
-                    ))
+                ok, message = False, "gate inconclusive (mypy/ruff failed to run) — not applied"
+            else:
+                introduced = after.introduced_over(baseline)
+                if introduced:
+                    snapshot.restore(file_path)
+                    ok = False
+                    message = "would introduce: " + "; ".join(
+                        f"{d.code} {d.message}".strip() for d in introduced)
+                else:
+                    ok, message = True, "All gates passed (no new diagnostics)"
+
+            for patch in applied:
+                results.append(ApplyResult(
+                    patch=patch, applied=ok, gate_passed=ok, message=message,
+                ))
 
         return results
 
