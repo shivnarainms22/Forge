@@ -1,6 +1,6 @@
 [project]
 name = "forge"
-version = "0.4.1"
+version = "0.4.2"
 description = "Verify and harden LLM-generated Python code"
 readme = "README.md"
 authors = [

@@ -6,8 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from forge.patcher.patch import Patch
-from forge.safety.gate_runner import GateRunner, GateStatus
-from forge.safety.snapshot import Snapshot
+from forge.safety.gate_runner import GateRunner
 
 
 @dataclass
@@ -25,12 +24,14 @@ class PatchApplicator:
         self._gate_runner = GateRunner()
 
     def apply_with_gates(self, patches: list[Patch], dry_run: bool = False) -> list[ApplyResult]:
-        """Apply patches one at a time, each going through safety gates.
+        """Apply patches, gating each rule's patches as a group.
 
-        If dry_run=True, don't write anything — just report what would happen.
+        A group is accepted unless it *introduces* a new mypy/ruff diagnostic
+        versus the pre-group state — so a valid fix lands even on a file with
+        unrelated pre-existing issues, while anything that breaks code rolls
+        back. If dry_run=True, nothing is written.
         """
-        results = []
-        snapshot = Snapshot()
+        results: list[ApplyResult] = []
 
         # Group patches by file
         by_file: dict[str, list[Patch]] = {}
@@ -47,18 +48,10 @@ class PatchApplicator:
                     ))
                 continue
 
-            # Capture snapshot
-            snapshot.capture(file_path)
-
-            # Sort patches by line number descending so we apply bottom-up
-            # (avoids line offset issues)
+            # Apply bottom-up so multi-line edits don't shift later targets.
             file_patches.sort(key=lambda p: p.line_start, reverse=True)
 
-            # Filter out patches that never write (reported individually). The
-            # remaining "writable" patches are applied as a group and gated once
-            # per file, so interdependent fixes (e.g. an `import os` insertion
-            # plus the call that uses it) are validated against the final state
-            # rather than inconsistent intermediate states.
+            # Filter out patches that never write (reported individually).
             writable: list[Patch] = []
             for patch in file_patches:
                 if dry_run:
@@ -82,36 +75,49 @@ class PatchApplicator:
             if not writable:
                 continue
 
-            applied: list[Patch] = []
+            # Group by rule so a rule's interdependent patches (e.g. R006's
+            # secret rewrite + its `import os`) are validated together, while
+            # independent rules don't block one another.
+            groups: dict[str, list[Patch]] = {}
             for patch in writable:
-                patched = self._apply_patch(file_path.read_text(), patch)
-                if patched is None:
-                    results.append(ApplyResult(
-                        patch=patch, applied=False, gate_passed=False,
-                        message="Could not locate code to patch",
-                    ))
+                groups.setdefault(patch.rule_id, []).append(patch)
+
+            for group in groups.values():
+                pre_group = file_path.read_text()
+                baseline = self._gate_runner.diagnostics(file_path)
+
+                applied: list[Patch] = []
+                for patch in group:
+                    patched = self._apply_patch(file_path.read_text(), patch)
+                    if patched is None:
+                        results.append(ApplyResult(
+                            patch=patch, applied=False, gate_passed=False,
+                            message="Could not locate code to patch",
+                        ))
+                        continue
+                    file_path.write_text(patched)
+                    applied.append(patch)
+
+                if not applied:
                     continue
-                file_path.write_text(patched)
-                applied.append(patch)
 
-            if not applied:
-                continue
+                after = self._gate_runner.diagnostics(file_path)
+                if baseline.inconclusive or after.inconclusive:
+                    file_path.write_text(pre_group)
+                    ok, message = False, "gate inconclusive (mypy/ruff failed to run) — not applied"
+                else:
+                    introduced = after.introduced_over(baseline)
+                    if introduced:
+                        file_path.write_text(pre_group)
+                        ok = False
+                        message = "would introduce: " + "; ".join(
+                            f"{d.code} {d.message}".strip() for d in introduced)
+                    else:
+                        ok, message = True, "All gates passed (no new diagnostics)"
 
-            gate_result = self._gate_runner.run(file_path)
-            if gate_result.all_passed():
                 for patch in applied:
                     results.append(ApplyResult(
-                        patch=patch, applied=True, gate_passed=True,
-                        message="All gates passed",
-                    ))
-            else:
-                # Roll the whole file back; the fixes are validated as a set.
-                snapshot.restore(file_path)
-                failed = ", ".join(gate_result.failed_gates())
-                for patch in applied:
-                    results.append(ApplyResult(
-                        patch=patch, applied=False, gate_passed=False,
-                        message=f"Gate(s) failed: {failed}",
+                        patch=patch, applied=ok, gate_passed=ok, message=message,
                     ))
 
         return results
