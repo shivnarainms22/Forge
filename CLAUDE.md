@@ -4,7 +4,7 @@
 
 Forge is a Python code verification and hardening tool for LLM-generated code. It uses property-based testing (Hypothesis), purity analysis, rule-based fixes, and LLM-assisted fixes (Claude API) to find and fix bugs.
 
-**Version:** 0.4.1
+**Version:** 0.4.2
 **Python:** >=3.13
 **Package manager:** uv (NOT pip directly)
 
@@ -61,7 +61,7 @@ Pipeline: parse → UIR → intent → cross-function intent → verify → rule
 | `forge/fixers/llm_fixer.py` | Claude API iterative fixer |
 | `forge/fixers/prompt.py` | LLM prompt templates |
 | `forge/patcher/applicator.py` | Patch application with safety gates + rollback |
-| `forge/safety/gate_runner.py` | mypy + ruff validation |
+| `forge/safety/gate_runner.py` | mypy + ruff validation; `run()` for report summary, `diagnostics()` for the applicator's before/after diff |
 | `forge/config.py` | forge.toml loading |
 | `forge/cli.py` | Click CLI |
 
@@ -123,8 +123,12 @@ In the DETERMINISTIC template, `r1 == r2` returns an array for numpy, not a bool
 ### 9. LLM fixer requires both `anthropic` package AND `ANTHROPIC_API_KEY`
 `LLMFixer.available` checks both. If either is missing, LLM fixes are silently skipped. The `anthropic` package is an optional dependency: `pip install forge[llm]`.
 
-### 10. Patches are applied bottom-up, then gated once per file
-`PatchApplicator` sorts a file's writable patches by `line_start` descending (so earlier patches don't shift later line numbers), applies them all, then runs the safety gates **once** on the final file. On failure the whole file rolls back. This is deliberate: interdependent fixes — e.g. R006 inserting `import os` plus the assignment that uses `os.environ` — must be validated against the final state, not inconsistent intermediate states. Per-patch gating made both fail (undefined `os` / unused `import os`).
+### 10. Patches are gated per rule-group by a *diagnostic diff*, not whole-file cleanliness
+`PatchApplicator` groups a file's writable patches **by `rule_id`**, applies each group bottom-up, then accepts it unless it **introduces a new mypy/ruff diagnostic** versus the pre-group state (`GateRunner.diagnostics()` → `DiagnosticSet.introduced_over()`). Rationale:
+- **Diff, not absolute:** the old `all_passed()` rejected a valid fix whenever the file had *any* unrelated pre-existing lint/type issue — so fixes almost never applied on real code. The gate's job is "did this patch break anything," not "is the file perfect."
+- **Per rule-group:** a rule's interdependent patches (R006's secret rewrite + its `import os`) are validated together; independent rules don't block each other. E.g. on a bug-riddled file R006 removes all secrets even though R003's guard reworded a pre-existing mypy error and rolled back.
+- **Line-shift robust:** `Diagnostic` identity is `(tool, code, message)` with line/column dropped, compared as a multiset (catches fix-one-break-one).
+- **Inconclusive = rollback:** if mypy/ruff fails to *run* (timeout/missing), `DiagnosticSet.inconclusive` is set and the group rolls back (don't silently accept). `GateRunner.run()`/`GateResult` are unchanged and still used by `pipeline.py` for the report summary.
 
 ### 11. R007 (missing return) uses ast control-flow analysis
 R007 flags a value-returning function (not annotated `-> None`) only when `_ast_utils.block_terminates(func.body)` is False — i.e. some path can fall through to implicit None. `block_terminates` treats `return`/`raise`, `if`/`else` where all branches terminate, `try`/`except`/`finally`, and `while True` (no break) as terminal. Do NOT reintroduce the old line-by-line state machine.
@@ -166,7 +170,7 @@ tests/
     └── test_cli.py                # CLI integration tests
 ```
 
-**182 tests total.** Pipeline/verifier tests are slow (full suite ~16 min) due to Hypothesis property testing in subprocesses.
+**190 tests total.** Pipeline/verifier tests are slow (full suite ~16 min) due to Hypothesis property testing in subprocesses.
 
 ## Configuration
 
